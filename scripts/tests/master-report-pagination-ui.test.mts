@@ -64,6 +64,33 @@ test('catalog lookup failure does not announce success or show unverified detail
  }finally{await v.close()}
 });
 
+test('average gap ignores missing comparisons while keeping a genuine zero percent',async()=>{
+ const v=await fixture();try{
+  const pending=v.hold();await v.click('Sonraki');
+  await act(async()=>pending.resolve([
+   {...row('Mann',2,0),price_gap_percent:null,price_gap:null,second_price:null,second_supplier_name:'',supplier_count:1},
+   {...row('Mann',2,1),price_gap_percent:40},
+   {...row('Mann',2,2),price_gap_percent:0,price_gap:0},
+  ]));
+  const average=v.renderer.root.findAll((n:any)=>typeof n.type==='function'&&n.type.name==='MetricTile')
+   .find((n:any)=>n.props.label==='reports.master.summary.averageGap');
+  assert.ok(average);assert.equal(average.props.value,'20.00%');
+ }finally{await v.close()}
+});
+
+test('average gap is unavailable when no row has a comparison',async()=>{
+ const v=await fixture();try{
+  const pending=v.hold();await v.click('Sonraki');
+  await act(async()=>pending.resolve([
+   {...row('Mann',2,0),price_gap_percent:null,price_gap:null,second_price:null,second_supplier_name:'',supplier_count:1},
+   {...row('Mann',2,1),price_gap_percent:null,price_gap:null,second_price:null,second_supplier_name:'',supplier_count:1},
+  ]));
+  const average=v.renderer.root.findAll((n:any)=>typeof n.type==='function'&&n.type.name==='MetricTile')
+   .find((n:any)=>n.props.label==='reports.master.summary.averageGap');
+  assert.ok(average);assert.equal(average.props.value,'-');
+ }finally{await v.close()}
+});
+
 test('pages use the existing reader, next and previous preserve the brand and filters',async()=>{
  const v=await fixture();try{
   let requests=v.calls.filter(x=>(x.name==='fetchCloudMasterFast'||x.name==='fetchCloudMasterCursor'));assert.equal(requests.at(-1).args[0].page,1);assert.equal(requests.at(-1).args[0].pageSize,50);

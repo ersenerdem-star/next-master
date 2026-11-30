@@ -228,6 +228,7 @@ export function MasterPage() {
   const totalIsUnknown = rows[0]?.total_count_is_unknown === true;
   const avgGapPercent = useMemo(() => {
     const values = rows
+      .filter((row) => row.price_gap_percent != null)
       .map((row) => Number(row.price_gap_percent))
       .filter((value) => Number.isFinite(value));
     if (!values.length) return null;
