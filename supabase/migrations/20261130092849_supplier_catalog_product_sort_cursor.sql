@@ -1,3 +1,26 @@
+-- The existing statement revision trigger joins old/new by UUID and cannot
+-- observe an ID change. A single global epoch advances only on statements
+-- that target the ID column, so routine enrichment avoids per-row overhead.
+create schema if not exists catalog_comparison_private;
+revoke all on schema catalog_comparison_private from public,anon,authenticated,service_role;
+create table catalog_comparison_private.identity_uuid_versions (
+  singleton boolean primary key default true check (singleton),
+  revision bigint not null default 1
+);
+insert into catalog_comparison_private.identity_uuid_versions(singleton) values(true);
+alter table catalog_comparison_private.identity_uuid_versions enable row level security;
+revoke all on catalog_comparison_private.identity_uuid_versions from public,anon,authenticated,service_role;
+create function catalog_comparison_private.touch_changed_uuid() returns trigger
+language plpgsql security definer set search_path='' as $fn$
+begin
+  update catalog_comparison_private.identity_uuid_versions set revision=revision+1 where singleton;
+  return null;
+end;
+$fn$;
+revoke all on function catalog_comparison_private.touch_changed_uuid() from public,anon,authenticated,service_role;
+create trigger catalog_comparison_uuid_revision after update of id on public.catalog_products
+  for each statement execute function catalog_comparison_private.touch_changed_uuid();
+
 -- Catalog product-code sorting reads only one index page, then enriches its
 -- exact codes using the same rules as cloud_master_page_fast. It does not
 -- modify catalog, prices, suppliers or commercial documents.
@@ -35,9 +58,12 @@ begin
   -- description/OEM changes do not advance that identity revision.
   v_version := pg_catalog.md5(pg_catalog.jsonb_build_array(
     'catalog-product-sort-v1', v_org, input_brand_id, input_direction,
-    public.get_catalog_master_export_version(v_org,input_brand_id,'priced'),
+    public.get_prepared_price_list_export_version(v_org,input_brand_id),
+    (select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(s.id,s.name,s.price_usage_enabled) order by s.id)
+      from public.suppliers s where s.organization_id=v_org),
     (select revision from public.prepared_price_catalog_global_version where singleton),
     (select revision from public.prepared_price_catalog_versions where organization_id=v_org and brand_id=input_brand_id),
+    (select revision from catalog_comparison_private.identity_uuid_versions where singleton),
     current_date
   )::text);
   if input_expected_version is not null and input_expected_version<>v_version then

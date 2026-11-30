@@ -13,7 +13,7 @@ async function fixture(t){const db=new PGlite();t.after(()=>db.close());await db
  create function public.current_profile_org_id() returns uuid language sql stable as $$select nullif(current_setting('test.org',true),'')::uuid$$;
  create function public.is_superadmin() returns boolean language sql stable as $$select false$$;
  create function public.profile_has_permission(text) returns boolean language sql stable as $$select coalesce(current_setting('test.permission',true),'')='true'$$;
- create function public.get_catalog_master_export_version(uuid,uuid,text) returns text language sql stable as $$select coalesce(nullif(current_setting('test.version',true),''),'v1')$$;
+ create function public.get_prepared_price_list_export_version(uuid,uuid) returns text language sql stable as $$select coalesce(nullif(current_setting('test.version',true),''),'v1')$$;
  create table public.brands(id uuid,organization_id uuid,name text);
  create function public.normalize_catalog_product_code(text) returns text language sql immutable as $$select upper(regexp_replace(btrim(coalesce($1,'')),'[[:space:]]+','','g'))$$;
  create function public.normalize_part_code(text) returns text language sql immutable as $$select regexp_replace(upper(coalesce($1,'')),'[^A-Z0-9]','','g')$$;
@@ -81,4 +81,18 @@ test('identity, price, date/direction fence and permission boundary fail closed'
 test('anonymous execution denied and another tenant cannot request the brand',async t=>{const db=await fixture(t);
  await db.exec('set role anon');await assert.rejects(db.query('select public.report_catalog_product_sort_page($1)',[brand]),/permission denied/);await db.exec('reset role');
  await db.exec(`select set_config('test.org','bbbbbbbb-bbbb-4bbb-8bbb-000000000001',false)`);await assert.rejects(db.query('select public.report_catalog_product_sort_page($1)',[brand]),/BRAND_INVALID/);
+});
+
+test('UUID and product code changes atomically fence catalog pages without touching the shared price revision',async t=>{const db=await fixture(t);
+ await db.query(`insert into public.catalog_products(id,organization_id,brand_id,product_code,description) values(md5('old')::uuid,$1,$2,'A-1','Filter')`,[org,brand]);
+ const before=(await db.query(`select public.report_catalog_product_sort_page($1) data`,[brand])).rows[0].data;
+ await db.query(`update public.catalog_products set description='Changed description' where organization_id=$1 and brand_id=$2`,[org,brand]);
+ assert.equal((await db.query(`select public.report_catalog_product_sort_page($1,'asc',null,null,$2) data`,[brand,before.source_version])).rows[0].data.stale,undefined);
+ await db.query(`update public.catalog_products set id=md5('new')::uuid,product_code='A/1' where organization_id=$1 and brand_id=$2`,[org,brand]);
+ const next=(await db.query(`select public.report_catalog_product_sort_page($1,'asc',null,null,$2) data`,[brand,before.source_version])).rows[0].data;
+ assert.equal(next.stale,true);
+ assert.equal(Number((await db.query('select revision from public.prepared_price_catalog_versions where organization_id=$1 and brand_id=$2',[org,brand])).rows[0].revision),1);
+ assert.equal(Number((await db.query('select revision from catalog_comparison_private.identity_uuid_versions where singleton')).rows[0].revision),2);
+ await db.exec(`begin;update public.catalog_products set id=md5('rolled-back')::uuid;rollback`);
+ assert.equal(Number((await db.query('select revision from catalog_comparison_private.identity_uuid_versions where singleton')).rows[0].revision),2);
 });
