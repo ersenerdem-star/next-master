@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchCloudBrands } from "../../infrastructure/api/brandsApi";
-import { fetchCloudMasterFast, fetchCloudMasterGloballySorted, fetchCloudMasterCursor, type MasterPreviewRow } from "../../infrastructure/api/masterApi";
+import { fetchCloudMasterFast, fetchCloudMasterGloballySorted, fetchCloudMasterCursor, fetchCatalogProductSortCursor, type MasterPreviewRow } from "../../infrastructure/api/masterApi";
 import { enrichSupplierReportCatalog } from "../../infrastructure/api/supplierReportCatalogApi";
 import { fetchSupplierComparisonNoteIndicators } from "../../infrastructure/api/supplierComparisonNoteIndicatorsApi";
 import { downloadExportJob, startMasterExport, waitForExportJob } from "../../infrastructure/api/exportJobsApi";
@@ -38,6 +38,7 @@ export function MasterPage() {
   const [page, setPage] = useState(1);
   const [globalSort, setGlobalSort] = useState<{key:string;direction:"asc"|"desc"}|null>(null);
   const cursorPages = useRef(new Map<number,{afterCode:string;expectedVersion:string|null}>([[1,{afterCode:"",expectedVersion:null}]]));
+  const catalogCursorPages = useRef(new Map<number,{afterCode:string|null;afterId:string|null;expectedVersion:string|null}>([[1,{afterCode:null,afterId:null,expectedVersion:null}]]));
   const sortedSourceVersion = useRef<string|null>(null);
   const [cursorStale, setCursorStale] = useState(false);
   const [marginA, setMarginA] = useState(0.1);
@@ -57,7 +58,7 @@ export function MasterPage() {
   const offerKey = (row: MasterRow) => JSON.stringify([brandId, row.product_code, row.product_id]);
 
   useEffect(() => { setExpandedOfferKey(null); }, [brandId, submittedSearch, scope, page, searchRevision, globalSort]);
-  useEffect(() => { cursorPages.current = new Map([[1,{afterCode:"",expectedVersion:null}]]); sortedSourceVersion.current=null; setCursorStale(false); }, [brandId, scope, submittedSearch, searchRevision, globalSort]);
+  useEffect(() => { cursorPages.current = new Map([[1,{afterCode:"",expectedVersion:null}]]); catalogCursorPages.current = new Map([[1,{afterCode:null,afterId:null,expectedVersion:null}]]); sortedSourceVersion.current=null; setCursorStale(false); }, [brandId, scope, submittedSearch, searchRevision, globalSort]);
 
   useEffect(() => {
     let cancelled = false;
@@ -139,7 +140,17 @@ export function MasterPage() {
           marginB,
         };
         let result: MasterPreviewRow[];
-        if (globalSort && scope === "priced") {
+        if (globalSort && scope === "catalog") {
+          if (submittedSearch.trim()) throw Object.assign(new Error("Global sorting for catalog searches is not yet available."),{code:"SORT_SEARCH_UNSUPPORTED"});
+          const cursor=catalogCursorPages.current.get(page);
+          if (!cursor) throw new Error("Catalog report cursor could not be verified.");
+          const next=await fetchCatalogProductSortCursor({...request,...cursor,direction:globalSort.direction});
+          if (cancelled) return;
+          catalogCursorPages.current.set(page,{...cursor,expectedVersion:next.sourceVersion});
+          if (next.nextCode && next.nextId) catalogCursorPages.current.set(page+1,{afterCode:next.nextCode,afterId:next.nextId,expectedVersion:next.sourceVersion});
+          else catalogCursorPages.current.delete(page+1);
+          result=next.rows;
+        } else if (globalSort && scope === "priced") {
           const sorted = await fetchCloudMasterGloballySorted({ ...request, sort: globalSort.key, direction: globalSort.direction, expectedVersion: sortedSourceVersion.current });
           if (cancelled) return;
           sortedSourceVersion.current=sorted.sourceVersion;
@@ -185,8 +196,8 @@ export function MasterPage() {
           const code = caught instanceof Error ? (caught as Error & {code?:string}).code : "";
           setCursorStale(code === "SUPPLIER_CURSOR_STALE");
           const message = code === "SUPPLIER_CURSOR_STALE"
-            ? locale === "tr" ? "Tedarikçi fiyatları değişti. Yeni verilerle ilk sayfadan başlayın."
-              : "Supplier prices changed. Restart from the first page with current data."
+            ? locale === "tr" ? "Katalog veya tedarikçi fiyatları değişti. Yeni verilerle ilk sayfadan başlayın."
+              : "Catalog or supplier prices changed. Restart from the first page with current data."
             : code === "SORT_SEARCH_UNSUPPORTED"
               ? locale === "tr" ? "Bu aramanın tüm sonuçları için genel sıralama henüz hazır değil. Tüm sonuçları görmek için sıralamayı kaldırın."
                 : "Global sorting is not yet available for this search. Clear sorting to see all results."
@@ -457,7 +468,7 @@ export function MasterPage() {
           {error ? <div className="procurement-error-state">{error}</div> : null}
         </div>
         <div className="section-card__body">
-          {scope === "catalog" ? <p className="info-text">{locale === "tr" ? "Katalog kapsamı için marka genelinde sıralama henüz hazır değil." : "Global sorting is not yet available for catalog scope."}</p> : null}
+          {scope === "catalog" ? <p className="info-text">{locale === "tr" ? "Katalog kapsamı, arama boşken ürün koduna göre sıralanabilir. Diğer sütunlarda ve arama sonuçlarında genel sıralama henüz hazır değil." : "Catalog scope can be sorted by product code without a search. Global sorting for other columns and search results is not yet available."}</p> : null}
           {loadingRows ? (
             <div className="procurement-loading-state" role="status">
               <span className="procurement-loading-state__label">{r("master.loading.buildingSupplierComparison")}</span>
@@ -467,7 +478,7 @@ export function MasterPage() {
           ) : (
             <DataTable
               rows={rows}
-              columns={scope === "priced" ? columns : columns.map(({sortValue: _sortValue, ...column}) => column)}
+              columns={scope === "priced" ? columns : columns.map(({sortValue, ...column}) => column.key === "product" && !submittedSearch.trim() ? {...column,sortValue} : column)}
               className="decision-table"
               wrapClassName="decision-table-wrap"
               externalSort={globalSort}
@@ -482,7 +493,7 @@ export function MasterPage() {
                 {locale === "tr" ? "Önceki" : "Previous"}
               </Button>
               <span role="status">{locale === "tr" ? `Sayfa ${page}` : `Page ${page}`}</span>
-              <Button variant="secondary" className="button--compact" disabled={loadingRows || rows.length < 50 || (globalSort ? page * 50 >= total : scope === "priced" && !!submittedSearch.trim() && page >= 100)} onClick={() => setPage((current) => current + 1)}>
+              <Button variant="secondary" className="button--compact" disabled={loadingRows || rows.length < 50 || (globalSort && scope === "catalog" ? !catalogCursorPages.current.has(page+1) : globalSort && scope === "priced" ? page * 50 >= total : scope === "priced" && !!submittedSearch.trim() && page >= 100)} onClick={() => setPage((current) => current + 1)}>
                 {locale === "tr" ? "Sonraki" : "Next"}
               </Button>
             </div>

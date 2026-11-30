@@ -683,6 +683,25 @@ export async function fetchCloudMasterCursor(params: MasterParams & { afterCode:
   return { rows: normalizeFastMasterRows(data.rows), nextCode, sourceVersion:data.source_version };
 }
 
+export async function fetchCatalogProductSortCursor(params: MasterParams & { direction: "asc" | "desc"; afterCode: string | null; afterId: string | null; expectedVersion: string | null }): Promise<{rows: MasterPreviewRow[]; nextCode:string|null; nextId:string|null; sourceVersion:string}> {
+  if (!params.brandId || params.scope !== "catalog" || params.search.trim()) throw new Error("Unfiltered catalog scope and a brand are required.");
+  const data = await callAppRpc<{stale?:boolean; source_version?:string; rows?:MasterRow[];has_more?:boolean}>("report_catalog_product_sort_page", {
+    input_brand_id:params.brandId, input_direction:params.direction, input_after_code:params.afterCode, input_after_id:params.afterId,
+    input_expected_version:params.expectedVersion, input_page_size:params.pageSize ?? 50,
+    input_margin_a:params.marginA ?? 0.1,input_margin_b:params.marginB ?? 0.15,
+  });
+  if (data?.stale) throw Object.assign(new Error("Catalog or supplier prices changed; restart from the first page."),{code:"SUPPLIER_CURSOR_STALE"});
+  if (!data || !Array.isArray(data.rows) || data.rows.length > (params.pageSize ?? 50) || typeof data.source_version !== "string" || !data.source_version || typeof data.has_more !== "boolean"
+      || (data.has_more && data.rows.length !== (params.pageSize ?? 50))
+      || (params.expectedVersion && data.source_version !== params.expectedVersion)
+      || data.rows.some(row=>!row || typeof row.product_code !== "string" || !row.product_code || typeof row.product_id !== "string" || !row.product_id))
+    throw new Error("Catalog comparison page could not be verified.");
+  const keys=data.rows.map(row=>JSON.stringify([row.product_code,row.product_id]));
+  if (new Set(keys).size!==keys.length || keys.includes(JSON.stringify([params.afterCode,params.afterId]))) throw new Error("Catalog comparison cursor did not advance uniquely.");
+  const last=data.rows.at(-1);
+  return {rows:normalizeFastMasterRows(data.rows),nextCode:data.has_more ? last?.product_code ?? null : null,nextId:data.has_more ? last?.product_id ?? null : null,sourceVersion:data.source_version};
+}
+
 async function fetchCloudMasterExportPage({
   search,
   brand,
