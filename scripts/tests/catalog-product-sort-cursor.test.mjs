@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 
-const sql=await readFile(new URL('../../supabase/migrations/20261130092849_supplier_catalog_product_sort_cursor.sql',import.meta.url),'utf8');
+const sql=await readFile(new URL('../../supabase/migrations/20261130094144_supplier_catalog_product_sort_cursor.sql',import.meta.url),'utf8');
 const originalSource=await readFile(new URL('../../supabase/migrations/20261112133448_manual_supplier_price_overlay.sql',import.meta.url),'utf8');
 const original=originalSource.slice(originalSource.indexOf('CREATE OR REPLACE FUNCTION public.cloud_master_page_fast('),originalSource.indexOf('-- Priced catalog view includes'));
 const org='11111111-1111-4111-8111-111111111111',brand='33333333-3333-4333-8333-333333333333';

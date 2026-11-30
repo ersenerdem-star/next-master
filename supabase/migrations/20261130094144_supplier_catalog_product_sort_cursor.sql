@@ -1,6 +1,7 @@
 -- The existing statement revision trigger joins old/new by UUID and cannot
 -- observe an ID change. A single global epoch advances only on statements
 -- that target the ID column, so routine enrichment avoids per-row overhead.
+set local lock_timeout = '2s';
 create schema if not exists catalog_comparison_private;
 revoke all on schema catalog_comparison_private from public,anon,authenticated,service_role;
 create table catalog_comparison_private.identity_uuid_versions (
