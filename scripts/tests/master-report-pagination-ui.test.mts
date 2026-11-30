@@ -64,13 +64,31 @@ test('catalog lookup failure does not announce success or show unverified detail
  }finally{await v.close()}
 });
 
-test('average gap ignores missing comparisons while keeping a genuine zero percent',async()=>{
+test('average gap ignores missing or invalid values while keeping a genuine zero percent',async()=>{
  const v=await fixture();try{
   const pending=v.hold();await v.click('Sonraki');
   await act(async()=>pending.resolve([
    {...row('Mann',2,0),price_gap_percent:null,price_gap:null,second_price:null,second_supplier_name:'',supplier_count:1},
-   {...row('Mann',2,1),price_gap_percent:40},
-   {...row('Mann',2,2),price_gap_percent:0,price_gap:0},
+   {...row('Mann',2,1),price_gap_percent:undefined},
+   {...row('Mann',2,2),price_gap_percent:''},
+   {...row('Mann',2,3),price_gap_percent:' '},
+   {...row('Mann',2,4),price_gap_percent:NaN},
+   {...row('Mann',2,5),price_gap_percent:Infinity},
+   {...row('Mann',2,6),price_gap_percent:40},
+   {...row('Mann',2,7),price_gap_percent:0,price_gap:0},
+  ]));
+  const average=v.renderer.root.findAll((n:any)=>typeof n.type==='function'&&n.type.name==='MetricTile')
+   .find((n:any)=>n.props.label==='reports.master.summary.averageGap');
+  assert.ok(average);assert.equal(average.props.value,'20.00%');
+ }finally{await v.close()}
+});
+
+test('average gap accepts numeric strings including zero',async()=>{
+ const v=await fixture();try{
+  const pending=v.hold();await v.click('Sonraki');
+  await act(async()=>pending.resolve([
+   {...row('Mann',2,0),price_gap_percent:'0',price_gap:0},
+   {...row('Mann',2,1),price_gap_percent:'40'},
   ]));
   const average=v.renderer.root.findAll((n:any)=>typeof n.type==='function'&&n.type.name==='MetricTile')
    .find((n:any)=>n.props.label==='reports.master.summary.averageGap');
