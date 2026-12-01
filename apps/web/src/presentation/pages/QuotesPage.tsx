@@ -35,7 +35,7 @@ import { buildInvoiceFromSalesOrder, buildLocalSalesOrder } from "../../shared/l
 import { hydrateSalesOrderLines } from "../../shared/hydrateSalesOrderLines";
 import { documentNumberError } from "../../shared/documentNumberError";
 import { salesConfirmationError } from "../../shared/salesConfirmationError";
-import { hasMissingPurchasePrice, hasMissingSalesPrice } from "../../shared/salesOrderPriceCompleteness";
+import { isMissingDocumentPrice } from "../../shared/salesOrderPriceCompleteness";
 import { orderConcurrencyError } from "../../shared/orderConcurrencyError";
 import { applySalesOrderCustomerPricing, isSalesOrderWorkCurrent, type SalesOrderPricingContext } from "../../shared/salesOrderCustomerPricing";
 import { fetchPreservedSupplierConfirmationLines } from "../../shared/preservedSupplierConfirmation";
@@ -661,7 +661,10 @@ function getQuoteBuilderLineIssues(t: TranslateFn, line: QuoteBuilderLine) {
   if (line.lifecycle_status === "discontinued") issues.push(t("sales.warnings.discontinued"));
   if (!line.found) issues.push(t("sales.warnings.notMatched"));
   if (!line.description?.trim()) issues.push(t("sales.warnings.missingDescription"));
-  if ((line.sell_price ?? 0) <= 0) issues.push(t("sales.warnings.missingSellPrice"));
+  if (isMissingDocumentPrice(line.buy_price)) issues.push(t("sales.warnings.missingBuyPrice"));
+  if (isMissingDocumentPrice(line.sell_price) || toNumber(line.sell_price) <= 0) {
+    issues.push(t("sales.warnings.missingSellPrice"));
+  }
   if(line.price_sync_issue)issues.push(t(line.price_sync_issue==='PRICE_NOT_AVAILABLE'?'sales.warnings.currentPriceUnavailable':'sales.warnings.priceLookupFailed'));
   if (line.quantity_adjustment_note) issues.push(line.quantity_adjustment_note);
   return issues;
@@ -1519,22 +1522,27 @@ export function QuotesPage({
   }, [selectedQuoteId, selectedLocalSalesOrderId, salesOrdersView, customerType, effectiveMarginA, effectiveMarginB]);
 
   const draftTotals = useMemo(() => {
-    const purchase = roundMoney(quoteBuilderLines.reduce((sum, line) => sum + toNumber(line.buy_price) * line.qty, 0));
-    const subtotal = roundMoney(quoteBuilderLines.reduce((sum, line) => sum + toNumber(line.sell_price) * line.qty, 0));
+    const purchasePricedLines = quoteBuilderLines.filter((line) => !isMissingDocumentPrice(line.buy_price));
+    const salesPricedLines = quoteBuilderLines.filter((line) => !isMissingDocumentPrice(line.sell_price));
+    const purchase = roundMoney(purchasePricedLines.reduce((sum, line) => sum + toNumber(line.buy_price) * line.qty, 0));
+    const subtotal = roundMoney(salesPricedLines.reduce((sum, line) => sum + toNumber(line.sell_price) * line.qty, 0));
     const shipping = roundMoney(Number(String(shippingCost || "0").replace(",", ".")) || 0);
     const discount = roundMoney(Number(String(discountAmount || "0").replace(",", ".")) || 0);
     const totalAmount = roundMoney(subtotal - discount + shipping);
     const profit = roundMoney(totalAmount - purchase);
     const margin = totalAmount > 0 ? roundMoney((profit / totalAmount) * 100) : 0;
-    return { purchase, subtotal, shipping, discount, totalAmount, profit, margin };
+    return { purchase, subtotal, shipping, discount, totalAmount, profit, margin,
+      purchasePricedCount: purchasePricedLines.length, salesPricedCount: salesPricedLines.length };
   }, [quoteBuilderLines, shippingCost, discountAmount]);
   const discontinuedLineCount = useMemo(
     () => quoteBuilderLines.filter((line) => line.lifecycle_status === "discontinued").length,
     [quoteBuilderLines],
   );
   const hasPendingSalesPrices = quoteBuilderLines.some((line) => line.customer_pricing_pending && !line.manual_sell_price);
-  const hasIncompleteSalesPrices = hasMissingSalesPrice(quoteBuilderLines);
-  const hasIncompletePurchasePrices = hasMissingPurchasePrice(quoteBuilderLines);
+  const hasIncompleteSalesPrices = draftTotals.salesPricedCount < quoteBuilderLines.length;
+  const hasIncompletePurchasePrices = draftTotals.purchasePricedCount < quoteBuilderLines.length;
+  const showSalesTotals = !hasIncompleteSalesPrices || draftTotals.salesPricedCount > 0;
+  const showPurchaseTotal = !hasIncompletePurchasePrices || draftTotals.purchasePricedCount > 0;
   const productConflictLines = useMemo(
     () => quoteBuilderLines.filter((line) => line.has_product_conflict),
     [quoteBuilderLines],
@@ -2793,7 +2801,7 @@ export function QuotesPage({
               </option>
             ))}
           </select>
-        ) : `${row.supplier_name || "-"} · ${formatMoney(row.buy_price, currency)}`,
+        ) : `${row.supplier_name || "-"} · ${isMissingDocumentPrice(row.buy_price) ? "—" : formatMoney(row.buy_price, currency)}`,
       },
       {
         key: "issues",
@@ -2817,7 +2825,7 @@ export function QuotesPage({
           </div>
         ),
       },
-      { key: "sell", header: t("sales.orders.sell"), render: (row: QuoteBuilderLine) => row.sell_price == null ? "—" : formatMoney(row.sell_price, currency) },
+      { key: "sell", header: t("sales.orders.sell"), render: (row: QuoteBuilderLine) => isMissingDocumentPrice(row.sell_price) ? "—" : formatMoney(row.sell_price, currency) },
     ],
     [currency, t, customerType, effectiveMarginA, effectiveMarginB, shouldUseCPricePricing, hasCustomerPricingProfile, workbenchMode, refreshingSupplierLines, currentLocalSalesOrder?.status, savingDraft, confirmingOrder, locale],
   );
@@ -4444,10 +4452,12 @@ export function QuotesPage({
 
               <div className="quote-bottom-right">
                 <div className="quote-summary-card">
-                  {hasIncompleteSalesPrices ? <p role="status" className="info-text">{locale === "tr" ? "Satış fiyatı eksik olan satırlar var; toplam ve kâr hesaplanmadı." : "Some sales prices are missing; totals and profit are unavailable."}</p> : hasIncompletePurchasePrices ? <p role="status" className="info-text">{locale === "tr" ? "Alış fiyatı eksik olan satırlar var; alış toplamı ve kâr hesaplanmadı." : "Some purchase prices are missing; purchase totals and profit are unavailable."}</p> : null}
+                  {hasIncompleteSalesPrices || hasIncompletePurchasePrices ? (
+                    <p role="status" className="info-text">{t("sales.orders.partialPriceSummary")}</p>
+                  ) : null}
                   <div className="quote-summary-row">
-                    <span>{t("sales.orders.subTotal")}</span>
-                    <strong>{hasIncompleteSalesPrices ? "—" : formatMoney(draftTotals.subtotal, currency)}</strong>
+                    <span>{t(hasIncompleteSalesPrices ? "sales.orders.pricedSalesSubtotal" : "sales.orders.subTotal")}</span>
+                    <strong>{showSalesTotals ? formatMoney(draftTotals.subtotal, currency) : "—"}</strong>
                   </div>
                   <div className="quote-summary-row">
                     <span>{t("sales.orders.discount")}</span>
@@ -4462,14 +4472,14 @@ export function QuotesPage({
                     </div>
                   </div>
                   <div className="quote-summary-row quote-summary-row--total">
-                    <span>{t("sales.orders.totalAmount")}</span>
-                    <strong>{hasIncompleteSalesPrices ? "—" : formatMoney(draftTotals.totalAmount, currency)}</strong>
+                    <span>{t(hasIncompleteSalesPrices ? "sales.orders.partialSalesTotal" : "sales.orders.totalAmount")}</span>
+                    <strong>{showSalesTotals ? formatMoney(draftTotals.totalAmount, currency) : "—"}</strong>
                   </div>
 
                   <div className="quote-summary-internal">
                     <div className="quote-summary-mini">
-                      <span>{t("sales.orders.purchaseTotal")}</span>
-                      <strong>{hasIncompletePurchasePrices ? "—" : formatMoney(draftTotals.purchase, currency)}</strong>
+                      <span>{t(hasIncompletePurchasePrices ? "sales.orders.partialPurchaseTotal" : "sales.orders.purchaseTotal")}</span>
+                      <strong>{showPurchaseTotal ? formatMoney(draftTotals.purchase, currency) : "—"}</strong>
                     </div>
                     <div className="quote-summary-mini">
                       <span>{t("sales.orders.profit")}</span>
