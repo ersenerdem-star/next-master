@@ -226,7 +226,7 @@ test('cold shared work creates one leader, isolated followers, and propagates co
   assert.equal(a.scope.sharedLeaderJobId,undefined);assert.equal(b.scope.sharedLeaderJobId,a.id);
   assert.equal(c.scope.sharedLeaderJobId,undefined,'different margin creates its own work');
   assert.equal((await start({...base,inviteId:id(31),customerId:id(32)},'b')).id,b.id,'retry returns own follower');
-  const path=org+'/fixture/shared.xlsx';
+  const path=org+'/portal-price-list/'+a.id+'/44444444-4444-4444-8444-444444444444/shared.xlsx';
   await db.query("insert into storage.objects values('app-exports',$1,'{\"size\":100}')",[path]);
   await db.query("update app_export_jobs set status='finalized',row_count=12,progress_total=12,progress_done=12,byte_size=100,storage_bucket='app-exports',storage_path=$1,file_name='file.xlsx',content_type='xlsx',finalized_at=now() where id=$2",[path,a.id]);
   const follow=(await db.query('select status,scope,storage_path from app_export_jobs where id=$1',[b.id])).rows[0];

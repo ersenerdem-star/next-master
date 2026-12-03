@@ -2,7 +2,7 @@ import { adminPriceListFileLabel, type AdminPriceListType } from "../../../share
 import { isWahlerBrand, quantityTierLabels } from "../../../shared/wahler-price-tiers.mjs";
 import { readSupplierCommercialTerms } from "../../../apps/web/src/domain/shared/supplierCommercialTerms.ts";
 import * as XLSX from "xlsx";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { assertCompleteExport, advanceExportPage } from "../../../shared/export-integrity.mjs";
 import { PREPARED_PRICE_VERSION_CONTRACT, priceListVersionRpc, preparedPortalPriceVersionInput } from "../../../shared/prepared-price-export.mjs";
 import { getJson, json, readJson, sendJson, serviceRoleHeaders } from "./http.mts";
@@ -999,6 +999,7 @@ async function uploadExportArtifact(
     path: string;
     contentType: string;
     body: Buffer;
+    createOnly?: boolean;
   },
 ) {
   const response = await fetchWithTimeout(`${supabaseUrl}/storage/v1/object/${encodeURIComponent(input.bucket)}/${encodeStoragePath(input.path)}`, {
@@ -1008,7 +1009,7 @@ async function uploadExportArtifact(
       Authorization: `Bearer ${serviceRoleKey}`,
       "Content-Type": input.contentType,
       "Cache-Control": "private, max-age=604800",
-      "x-upsert": "true",
+      "x-upsert": input.createOnly ? "false" : "true",
     },
     body: input.body,
     timeoutMs: EXPORT_STORAGE_TIMEOUT_MS,
@@ -1697,13 +1698,16 @@ export async function runAdminPriceListExportJob(
     const workbook = buildAdminPriceListWorkbookFromWorksheet(worksheet, brandName, priceListType);
     const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
     const fileName = `${sanitizeDownloadFileName(`price-list-${brandName}-${adminPriceListFileLabel(priceListType, marginPercent)}-${stamp}`)}.xlsx`;
-    const storagePath = `${job.organization_id}/admin-price-list/${job.cache_key}/${fileName}`;
+    // Each invocation gets a separate immutable object. In-flight legacy
+    // invocations may still target the old shared path during deployment.
+    const storagePath = `${job.organization_id}/admin-price-list/${job.id}/${randomUUID()}/${fileName}`;
     const contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     await uploadExportArtifact(supabaseUrl, serviceRoleKey, {
       bucket: EXPORT_STORAGE_BUCKET,
       path: storagePath,
       contentType,
       body: workbook,
+      createOnly: true,
     });
     await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
       status: "finalized",
@@ -1818,13 +1822,14 @@ export async function runPortalPriceListExportJob(
 
     const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
     const fileName = `${sanitizeDownloadFileName(`portal-price-list-${brandName}-${stamp}`)}.xlsx`;
-    const storagePath = `${job.organization_id}/portal-price-list/${job.cache_key}/${fileName}`;
+    const storagePath = `${job.organization_id}/portal-price-list/${job.id}/${randomUUID()}/${fileName}`;
     const contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     await uploadExportArtifact(supabaseUrl, serviceRoleKey, {
       bucket: EXPORT_STORAGE_BUCKET,
       path: storagePath,
       contentType,
       body: workbook,
+      createOnly: true,
     });
     await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
       status: "finalized",
