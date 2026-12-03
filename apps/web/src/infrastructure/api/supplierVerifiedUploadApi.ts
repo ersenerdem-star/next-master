@@ -45,8 +45,19 @@ export async function fetchVerifiedUploadStatus(sessionId:string,signal:AbortSig
  if(!/^[0-9a-f-]{36}$/i.test(sessionId)) throw Error('Invalid upload session.');
  return parseUploadStatus(await request(`/api/supplier-price-upload-status?sessionId=${encodeURIComponent(sessionId)}`,signal),sessionId,totalBytes);
 }
+export type HistoricalUploadNotice = {
+ previousReleaseId: string;
+ previousPublishedAt: string;
+ currentPublicationId: string | null;
+ currentFileName: string | null;
+ currentSourceDate: string | null;
+ currentPublishedAt: string | null;
+};
+export type HistoricalUploadConfirmation = Pick<HistoricalUploadNotice,'previousReleaseId'|'currentPublicationId'> & {attemptId:string};
+
 export async function uploadVerifiedSupplierFile(file:File,input:{supplierId:string;brandId:string;mode:'replace'|'merge';sourceDate:string},
- signal:AbortSignal,onProgress:(p:UploadProgress)=>void):Promise<UploadStatus> {
+ signal:AbortSignal,onProgress:(p:UploadProgress)=>void,reupload?:HistoricalUploadConfirmation
+):Promise<UploadStatus | {previousUpload:HistoricalUploadNotice}> {
  requireVerifiedSupplierReplaceMode(input.mode);
  requireTarget();
  if(!Number.isSafeInteger(file.size)||file.size<1||file.size>1073741824) throw Error('Select a file between 1 byte and 1 GiB.');
@@ -65,11 +76,12 @@ export async function uploadVerifiedSupplierFile(file:File,input:{supplierId:str
   .map(b=>b.toString(16).padStart(2,'0')).join('');
  emit('admitting',0,'Opening the same verified upload session.');
  const receipt=await request('/api/supplier-price-upload-session',signal,{...input,idempotencyKey:key,fileName:file.name,totalBytes:file.size,
-  contentType:/\.xlsx$/i.test(file.name)?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv',checksumSha256});
+  contentType:/\.xlsx$/i.test(file.name)?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv',checksumSha256,reupload});
+ if(receipt.previousUpload) return {previousUpload:receipt.previousUpload};
  const admission=validateUploadAdmission(receipt.data,file,base),sessionId=admission.session_id,releaseId=admission.release_id;
  // Storage is allowed to be unavailable; deterministic server admission still
  // prevents another release. Tus can resume only on this session fingerprint.
- try{localStorage.setItem(key,JSON.stringify({sessionId,releaseId}));}catch{ /* Server remains authoritative. */ }
+ try{localStorage.setItem(reupload?.attemptId ?? key,JSON.stringify({sessionId,releaseId}));}catch{ /* Server remains authoritative. */ }
  emit('uploading',0,'Checking this upload before transferring bytes.',sessionId,releaseId);
  let status=await fetchVerifiedUploadStatus(sessionId,signal,file.size);
  if(status.errorCode){const view=supplierUploadStatusView(status);emit(view.phase,file.size,view.message,sessionId,releaseId);return status;}

@@ -35,7 +35,8 @@ import {
 import { formatBrandAwareProductCode } from "../../shared/productCodeDisplay";
 import { downloadSupplierTemplate, VERIFIED_SUPPLIER_IMPORT_COLUMNS } from "../../shared/importTemplates";
 import { useI18n } from "../../i18n/I18nProvider";
-import {uploadVerifiedSupplierFile,fetchVerifiedUploadStatus,fetchVerifiedSupplierUploadOptions,isVerifiedSupplierUploadEnabled,verifiedSupplierUploadRequested} from "../../infrastructure/api/supplierVerifiedUploadApi";
+import {uploadVerifiedSupplierFile,fetchVerifiedUploadStatus,fetchVerifiedSupplierUploadOptions,isVerifiedSupplierUploadEnabled,verifiedSupplierUploadRequested,
+  type HistoricalUploadNotice, type HistoricalUploadConfirmation} from "../../infrastructure/api/supplierVerifiedUploadApi";
 import {supplierUploadStatusView,type UploadProgress} from "../../shared/supplierUploadProtocol";
 import { fetchSupplierPriceUsage, setSupplierPriceUsage, type SupplierPriceUsage } from "../../infrastructure/api/supplierPriceUsageApi";
 import { useSupplierUploadRefresh } from "../../shared/useSupplierUploadRefresh";
@@ -122,6 +123,13 @@ export function SuppliersPage() {
   const uploadController = useRef<AbortController | null>(null);
   const [verifiedProgress, setVerifiedProgress] = useState<UploadProgress | null>(null);
   const [uploadSourceDate, setUploadSourceDate] = useState("");
+  const [historicalUpload, setHistoricalUpload] = useState<{
+    notice:HistoricalUploadNotice; confirmation:HistoricalUploadConfirmation;
+    file:File; supplierId:string; brand:string; sourceDate:string;
+  } | null>(null);
+  const historicalUploadForSelection = historicalUpload && historicalUpload.file === importFile
+    && historicalUpload.supplierId === importSupplierId && historicalUpload.brand === importBrand
+    && historicalUpload.sourceDate === uploadSourceDate ? historicalUpload : null;
   const [csvReport,setCsvReport]=useState<SupplierCsvReport|null>(null);
   const verifiedUploadComplete = verifiedUploadEnabled && verifiedProgress?.phase === "verified";
   useEffect(() => () => uploadController.current?.abort(), []);
@@ -448,7 +456,7 @@ export function SuppliersPage() {
     }
   }
 
-  async function handleSupplierImport(file: File) {
+  async function handleSupplierImport(file: File, reupload?:HistoricalUploadConfirmation) {
     const activeSupplierName =
       importSupplierId === "__new__"
         ? importSupplierName.trim()
@@ -484,6 +492,7 @@ export function SuppliersPage() {
       const controller=new AbortController();uploadController.current=controller;
       setImportingSupplier(true);setError('');setStatus('');setWarning('');
       try {
+        if(!reupload) setHistoricalUpload(null);
         setCsvReport(null);setVerifiedProgress(null);
         let uploadFile = file;
         if(/\.csv$/i.test(file.name)){
@@ -506,7 +515,17 @@ export function SuppliersPage() {
         }
         const result=await uploadVerifiedSupplierFile(uploadFile,{supplierId:importSupplierId,brandId:brand.id,
           mode:importMode,sourceDate:uploadSourceDate},controller.signal,
-          progress=>{setVerifiedProgress(progress);setStatus(progress.message);});
+          progress=>{setVerifiedProgress(progress);setStatus(progress.message);},reupload);
+        if ('previousUpload' in result) {
+          const notice=result.previousUpload;
+          setHistoricalUpload({notice,file,supplierId:importSupplierId,brand:importBrand,sourceDate:uploadSourceDate,
+            confirmation:{previousReleaseId:notice.previousReleaseId,currentPublicationId:notice.currentPublicationId,
+              attemptId:crypto.randomUUID()}});
+          setVerifiedProgress(null);
+          setStatus('');
+          return;
+        }
+        setHistoricalUpload(null);
         const resultView=supplierUploadStatusView(result,locale==='tr');
         setVerifiedProgress(current=>current?{...current,...resultView}:current);
         setStatus(resultView.message);
@@ -894,6 +913,7 @@ export function SuppliersPage() {
     setShowImportDialog(false);
     setImportFile(null);
     setVerifiedProgress(null);
+    setHistoricalUpload(null);
     setUploadSourceDate('');
     setImportSupplierId(selectedSupplierId || suppliers[0]?.supplier_id || "__new__");
     setImportSupplierName(
@@ -1155,6 +1175,19 @@ export function SuppliersPage() {
               {csvReport.issueCount>csvReport.issues.length?<p>Ayrıntı dosyası ilk 100.000 sorunu içerir; yukarıdaki sayılar dosyanın tamamını kapsar.</p>:null}
               <Button variant="secondary" onClick={()=>downloadCsv('supplier-upload-errors.csv',supplierCsvIssueCsv(csvReport))}>Hata listesini indir</Button>
             </section>:null}
+            {historicalUploadForSelection ? <section className="section-card" role="status">
+              <h4>{locale==="tr"?"Bu dosya daha önce yüklendi":"This file was uploaded before"}</h4>
+              {historicalUploadForSelection.notice.currentPublicationId ? (
+                <p>
+                  <strong>{locale==="tr"?"Şu anda yayında":"Currently published"}</strong>{" "}
+                  {historicalUploadForSelection.notice.currentFileName || "—"}
+                  {historicalUploadForSelection.notice.currentSourceDate ? ` · ${historicalUploadForSelection.notice.currentSourceDate}` : ""}
+                </p>
+              ) : <p>{locale==="tr"?"Bu tedarikçi ve marka için yayında bir liste yok.":"No list is currently published for this supplier and brand."}</p>}
+              <p>{locale==="tr"
+                ? "İsterseniz bu dosyayı yeniden yükleyebilirsiniz. Yayındaki liste ancak yeni yüklemeyi ayrıca onaylayıp yayınladığınızda değişir."
+                : "You can upload this file again. The published list changes only after you separately approve and publish the new upload."}</p>
+            </section> : null}
             {verifiedUploadEnabled&&verifiedProgress ? <section className="section-card" aria-live="polite">
               <h4><InterfaceText text={"Verified supplier upload — "}/>{ui(verifiedProgress.phase)}</h4>
               <progress style={{width:'100%'}} max={verifiedProgress.totalBytes||1} value={verifiedProgress.bytes}/>
@@ -1200,7 +1233,7 @@ export function SuppliersPage() {
                 </Button>
                 <Button
                   onClick={() => {
-                    if (importFile) void handleSupplierImport(importFile);
+                    if (importFile) void handleSupplierImport(importFile,historicalUploadForSelection?.confirmation);
                   }}
                   disabled={
                     !importSupplierId ||
@@ -1217,7 +1250,9 @@ export function SuppliersPage() {
                   busy={importingSupplier}
                   busyLabel={p("busy.importing")}
                 >
-                  {verifiedUploadEnabled?ui("Upload / resume same file"):p("suppliers.actions.import")}
+                  {historicalUploadForSelection
+                    ? (locale==="tr"?"Yine de yükle":"Upload anyway")
+                    : verifiedUploadEnabled?ui("Upload / resume same file"):p("suppliers.actions.import")}
                 </Button>
               </>}
             </div>

@@ -83,6 +83,12 @@ export default async (req: Request, _context: Context) => {
     const mode = (suppliedMode || "replace").toLowerCase();
     const sourceDate = suppliedDate || null;
     const totalBytes = body?.totalBytes;
+    const reupload = body.reupload;
+    if (reupload !== undefined && (!verifiedAdmissionEnabled || !reupload || typeof reupload !== "object"
+      || !uuid(reupload.attemptId) || !uuid(reupload.previousReleaseId)
+      || (reupload.currentPublicationId !== null && !uuid(reupload.currentPublicationId)) || !sourceDate)) {
+      return json({ error: "A valid historical upload confirmation is required." }, 400);
+    }
     if (!uuid(supplierId) || !uuid(brandId) || !/^[0-9a-f]{64}$/.test(checksumSha256)) {
       return json({ error: "supplierId, brandId and a SHA-256 checksum are required." }, 400);
     }
@@ -103,9 +109,21 @@ export default async (req: Request, _context: Context) => {
     attemptedKey = idempotencyKey;
 
     const rpcName = "start_supplier_price_verified_upload_session";
-    const rows = await sendJson<SessionRow[] | SessionRow>(`${supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+    const headers = verifiedAdmissionEnabled ? supplierUpgradeServiceHeaders(serviceRoleKey) : serviceRoleHeaders(serviceRoleKey);
+    const historicalUpload = () => sendJson<{ admission?: SessionRow; previousUpload?: Record<string, unknown> }>(
+      `${supabaseUrl}/rest/v1/rpc/supplier_price_historical_upload`, {
+        method: "POST", headers, timeoutMs: 8_000,
+        body: JSON.stringify({
+          input_org: caller.organizationId, input_actor: caller.id, input_supplier: supplierId,
+          input_brand: brandId, input_checksum: checksumSha256, input_file_name: fileName,
+          input_content_type: contentType, input_bytes: totalBytes, input_source_date: sourceDate,
+          ...(reupload ? { input_attempt: reupload.attemptId, input_previous: reupload.previousReleaseId,
+            input_current_publication: reupload.currentPublicationId } : {}),
+        }),
+      });
+    const admit = () => sendJson<SessionRow[] | SessionRow>(`${supabaseUrl}/rest/v1/rpc/${rpcName}`, {
       method: "POST",
-      headers: verifiedAdmissionEnabled ? supplierUpgradeServiceHeaders(serviceRoleKey) : serviceRoleHeaders(serviceRoleKey),
+      headers,
       body: JSON.stringify({
         input_organization_id: caller.organizationId,
         input_actor_id: caller.id,
@@ -121,6 +139,23 @@ export default async (req: Request, _context: Context) => {
       }),
       timeoutMs: 8_000,
     });
+    let rows: SessionRow | SessionRow[] | undefined;
+    if (reupload) {
+      const historical = await historicalUpload();
+      if (historical.previousUpload) return json({ ok: true, previousUpload: historical.previousUpload });
+      if (!historical.admission) return json({error:"Check the historical upload again before continuing."}, 409);
+      rows = historical.admission;
+    } else {
+      try {
+        rows = await admit();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!verifiedAdmissionEnabled || !sourceDate || !/UPLOAD_SESSION_NOT_RESUMABLE|UPLOAD_SOURCE_ALREADY_REGISTERED/.test(message)) throw error;
+        const historical = await historicalUpload();
+        if (historical.previousUpload) return json({ ok: true, previousUpload: historical.previousUpload });
+        throw error;
+      }
+    }
     const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : (!Array.isArray(rows) ? rows : undefined);
     if (!row || !uuid(row.session_id) || !uuid(row.release_id)
       || !["created", "uploading", "uploaded"].includes(row.status || "")
@@ -155,6 +190,8 @@ export default async (req: Request, _context: Context) => {
       ["UPLOAD_SOURCE_ALREADY_REGISTERED", "This file is already registered for this supplier and brand. Check the existing upload before continuing."],
       ["UPLOAD_SESSION_NOT_RESUMABLE", "This upload session is closed or expired. Check its status before starting again."],
       ["UPLOAD_SESSION_INTEGRITY_CONFLICT", "This upload session needs review. Check its status before continuing."],
+      ["HISTORICAL_UPLOAD_IN_PROGRESS", "This file is already being re-uploaded for this supplier and brand. Check the upload list for its progress."],
+      ["HISTORICAL_UPLOAD_ATTEMPT_CLOSED", "This re-upload attempt has ended. Select the file again to check its history and start a fresh attempt."],
     ];
     const conflict = conflicts.find(([code]) => message.includes(code));
     if (conflict) return json({ error: conflict[1], code: conflict[0], outcome: "rejected" }, 409);

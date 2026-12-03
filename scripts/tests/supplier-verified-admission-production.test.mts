@@ -37,6 +37,7 @@ async function invoke(kind:'admission'|'finish'|'status'|'options', overrides:Re
     if(url.pathname==='/rest/v1/brands') return json([{id:payload.brandId,name:'Fixture'}]);
     assert.equal((init?.headers as any).apikey,env.SUPABASE_SERVICE_ROLE_KEY);
     assert.equal((init?.headers as any).Authorization,undefined,'Secret API keys must not be used as bearer JWTs');
+    if(url.pathname==='/rest/v1/rpc/supplier_price_historical_upload') return json(overrides.historical || {});
     if(overrides.rpcError) return json({message:overrides.rpcError},403);
     if(url.pathname==='/rest/v1/rpc/start_supplier_price_verified_upload_session') return json([{session_id:session,release_id:release,
       status:'created',storage_bucket:'supplier-price-imports',storage_object_path:`${org}/supplier-price/${session}/prices.csv`,
@@ -142,6 +143,35 @@ test('same admission derives the same key and a changed source changes it',async
   const a=await invoke('admission'),b=await invoke('admission'),c=await invoke('admission',{body:{totalBytes:101}});
   const key=(r:any)=>r.calls.find((c:any)=>c.body?.input_idempotency_key)?.body.input_idempotency_key;
   assert.equal(key(a),key(b));assert.notEqual(key(a),key(c));
+});
+
+test('a closed historical upload shows the actual published list and requires an explicit continuation',async()=>{
+  const currentPublicationId='70000000-0000-0000-0000-000000000001';
+  const previousUpload={previousReleaseId:release,currentPublicationId,currentFileName:'newer.csv',
+    previousPublishedAt:'2026-10-19T00:00:00Z',currentSourceDate:'2026-11-12',currentPublishedAt:'2026-11-23T00:00:00Z'};
+  const warning=await invoke('admission',{rpcError:'UPLOAD_SESSION_NOT_RESUMABLE',historical:{previousUpload}});
+  assert.equal(warning.code,200);
+  assert.deepEqual(warning.data,{ok:true,previousUpload});
+  const lookup=warning.calls.find(c=>c.url.pathname.endsWith('supplier_price_historical_upload'))!;
+  assert.equal(lookup.body.input_org,org);
+  assert.equal(lookup.body.input_checksum,payload.checksumSha256);
+  assert.equal(lookup.body.input_attempt,undefined);
+
+  const reupload={previousReleaseId:release,currentPublicationId,attemptId:authSession};
+  const continued=await invoke('admission',{body:{reupload},historical:{admission:{session_id:session,release_id:release,status:'created',
+    storage_bucket:'supplier-price-imports',storage_object_path:`${org}/supplier-price/${session}/prices.csv`,
+    total_bytes:100,uploaded_bytes:0,expires_at:'2099-01-01T00:00:00Z'}}});
+  assert.equal(continued.code,200);
+  assert.equal(continued.data.data.verification_required,true);
+  const rpcCalls=continued.calls.filter(c=>c.url.pathname.includes('/rpc/'));
+  assert.equal(rpcCalls.length,1);
+  assert.equal(rpcCalls[0].body.input_attempt,authSession);
+  assert.equal(rpcCalls[0].body.input_current_publication,currentPublicationId);
+  assert.equal(rpcCalls[0].body.input_previous,release);
+  assert.equal((await invoke('admission',{body:{reupload:{...reupload,attemptId:'invalid'}}})).code,400);
+  const unknown=await invoke('admission',{rpcError:'UPLOAD_SESSION_NOT_RESUMABLE'});
+  assert.equal(unknown.code,409);
+  assert.equal(unknown.data.code,'UPLOAD_SESSION_NOT_RESUMABLE');
 });
 
 test('authenticated verified merge is rejected before a session RPC can create state',async()=>{
