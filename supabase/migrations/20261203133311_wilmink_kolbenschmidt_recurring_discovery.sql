@@ -93,6 +93,7 @@ begin
     end if;
     following_url := prior_page->>'nextUrl';
     if following_url is null then
+      if prior_page->>'lastPage' is distinct from target_page::text then return null; end if;
       target_page := 1;
     elsif target_page < 9999 and following_url = listing_url || '?page=' || (target_page + 1)::text then
       target_page := target_page + 1;

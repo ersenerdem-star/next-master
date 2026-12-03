@@ -79,7 +79,7 @@ async function schedulePilot(db,enabled=true){
 }
 const immediatelyDue=db=>db.query(`update ${scheduleTable} set next_at=now()-interval '1 second' where organization_id=$1`,[org]);
 
-async function finishPilot(db,id,{nextPage=2}={}){
+async function finishPilot(db,id,{nextPage=2,lastPage}={}){
  const claim=await rpc(db,'claim_catalog_brand_job',[org,id]);
  assert(claim);
  const before=(await db.query('select to_jsonb(p)b from catalog_products p')).rows[0].b;
@@ -87,7 +87,7 @@ async function finishPilot(db,id,{nextPage=2}={}){
  const product=wilminkReview(sourceProduct,before);
  const sourcePage=parseInt(new URL(claim.manifest.page_url).searchParams.get('page')||'1',10);
  const page={pageUrl:claim.manifest.page_url,page:sourcePage,pageFingerprint:'a'.repeat(64),urls:[url],
-  nextUrl:nextPage===null?null:WILMINK_BRAND_URL+'?page='+nextPage,lastPage:349};
+  nextUrl:nextPage===null?null:WILMINK_BRAND_URL+'?page='+nextPage,lastPage:lastPage??(nextPage===null?sourcePage:349)};
  await rpc(db,'checkpoint_catalog_brand_job',[org,claim.id,claim.lease_token,0,null,{page,captured:[product]},'pending',null,false,null]);
  return {before,product,result:await rpc(db,'complete_catalog_wilmink_discovery',[org,claim.id,claim.lease_token,page,[product]])};
 }
@@ -159,6 +159,17 @@ test('terminal source failure keeps the recurring job reference for diagnosis',a
   await immediatelyDue(db);assert.equal(await admitRecurring(db),null);
   assert.equal((await currentSchedule(db)).last_job_id,job);
   assert.equal((await db.query('select count(*)::int n from catalog_brand_jobs')).rows[0].n,1);
+ }finally{await db.close();}
+});
+
+
+test('recurring Wilmink does not restart a sweep when later pages lack the verified next link',async()=>{
+ const db=await setupRecurring();try{
+  await schedulePilot(db);
+  const job=await admitRecurring(db);
+  await finishPilot(db,job,{nextPage:null,lastPage:3});
+  await immediatelyDue(db);assert.equal(await admitRecurring(db),null);
+  assert.equal((await currentSchedule(db)).last_job_id,job);
  }finally{await db.close();}
 });
 
