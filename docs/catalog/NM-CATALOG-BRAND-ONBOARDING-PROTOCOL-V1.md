@@ -197,12 +197,25 @@ or staging deployments. Verify actual dispatcher/worker outcomes and database
 cursor/application progress after deployment; cron registration alone is not
 proof of execution.
 
-A completed/reviewed worker immediately requests one next eligible signed job
-through the same admission and fair-selection functions. The existing database
-claim still permits only one live organization worker; duplicate invocations,
-paused jobs and failed jobs cannot recursively dispatch themselves. The minute
-dispatcher remains the recovery watchdog, not a required idle interval between
-successful page/application packages. Per-source request delays are unchanged.
+A completed or reviewed worker immediately requests one next eligible signed
+job through the fair selector. The minute dispatcher selects queued work before
+running optional source admissions independently. The existing database lease
+permits one worker per organization. A saved retry time controls when a paused
+job becomes eligible again.
+
+### Recurring Knorr pilot
+
+Apply the recurring Knorr database migration before deploying the dispatcher
+and worker. The schedule starts empty and disabled. Configure a daily or weekly
+`catalog_knorr_discovery_schedule` entry explicitly for a tenant with an active
+superadmin and an authorized official source. Each due entry admits one source
+page through the shared Knorr request budget. A successful receipt supplies the
+next page. A failed page keeps its position for the next scheduled run.
+
+Scheduled pages and their child jobs produce review evidence. Both carry the
+recurring marker and remain in review mode. Verify the scheduled job, source
+receipt, next page and absence of publication receipts in the pilot before
+adding schedules for other brands.
 
 ## All-brand engine rollout — 2026-10-20
 
