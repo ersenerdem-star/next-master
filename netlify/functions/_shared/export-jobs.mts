@@ -3,6 +3,7 @@ import { isWahlerBrand, quantityTierLabels } from "../../../shared/wahler-price-
 import { readSupplierCommercialTerms } from "../../../apps/web/src/domain/shared/supplierCommercialTerms.ts";
 import * as XLSX from "xlsx";
 import { createHash, randomUUID } from "node:crypto";
+import { claimPriceExportJob, startPriceExportHeartbeat } from "./price-export-job-owner.mts";
 import { assertCompleteExport, advanceExportPage } from "../../../shared/export-integrity.mjs";
 import { PREPARED_PRICE_VERSION_CONTRACT, priceListVersionRpc, preparedPortalPriceVersionInput } from "../../../shared/prepared-price-export.mjs";
 import { getJson, json, readJson, sendJson, serviceRoleHeaders } from "./http.mts";
@@ -1629,7 +1630,7 @@ export async function runAdminPriceListExportJob(
       limit: "1",
     }).toString(),
   ).then((rows) => rows[0] || null);
-  if (!job || job.status === "finalized") return;
+  if (!job || !["queued", "running"].includes(job.status)) return;
 
   if (job.export_type !== "admin_price_list" || job.audience !== "admin") throw new Error("Unsupported admin price export job.");
   const scope = job.scope || {};
@@ -1637,17 +1638,16 @@ export async function runAdminPriceListExportJob(
   const brandName = String(scope.brandName || "Price List");
   const priceListType = scope.priceListType === "Manual" ? "Manual" : String(scope.priceListType || "A").toUpperCase() === "B" ? "B" : "A";
   const marginPercent = Number(scope.marginPercent || 0);
-  const startedAt = new Date().toISOString();
-  await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
-    status: "running",
-    started_at: startedAt,
-    progress_done: 0,
-    progress_total: null,
-    progress_message: "Loading compact price rows from rollups.",
-    error_message: null,
-  });
-
+  const attempt = await claimPriceExportJob(supabaseUrl, serviceRoleKey, job);
+  if (!attempt) return;
+  const { patch } = attempt;
+  const stopHeartbeat = startPriceExportHeartbeat(patch);
   try {
+    await patch({
+      progress_done: 0,
+      progress_total: null,
+      progress_message: "Loading compact price rows from rollups.",
+    });
     const worksheet = createAdminPriceListWorksheet(isWahlerBrand(brandName));
     let rowCount = 0;
     let progressTotal: number | null = null;
@@ -1674,7 +1674,7 @@ export async function runAdminPriceListExportJob(
       progressTotal = page.total;
       afterNormalizedCode = page.cursor;
 
-      await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+      await patch({
         progress_done: rowCount,
         progress_total: progressTotal,
         row_count: rowCount,
@@ -1689,7 +1689,7 @@ export async function runAdminPriceListExportJob(
     }
     assertCompleteExport(rowCount, progressTotal, ADMIN_PRICE_LIST_EXPORT_MAX_ROWS);
     const expectedRows = progressTotal!;
-    await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+    await patch({
       progress_done: rowCount,
       progress_total: expectedRows,
       row_count: rowCount,
@@ -1702,6 +1702,7 @@ export async function runAdminPriceListExportJob(
     // invocations may still target the old shared path during deployment.
     const storagePath = `${job.organization_id}/admin-price-list/${job.id}/${randomUUID()}/${fileName}`;
     const contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    await patch();
     await uploadExportArtifact(supabaseUrl, serviceRoleKey, {
       bucket: EXPORT_STORAGE_BUCKET,
       path: storagePath,
@@ -1709,7 +1710,8 @@ export async function runAdminPriceListExportJob(
       body: workbook,
       createOnly: true,
     });
-    await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+    await stopHeartbeat();
+    await patch({
       status: "finalized",
       finalized_at: new Date().toISOString(),
       file_name: fileName,
@@ -1723,13 +1725,17 @@ export async function runAdminPriceListExportJob(
       progress_message: "Export file is ready.",
     });
   } catch (error) {
-    await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+    await stopHeartbeat().catch(() => {});
+    if (error instanceof Error && error.message === "PRICE_EXPORT_LEASE_LOST") return;
+    await patch({
       status: "failed",
       failed_at: new Date().toISOString(),
       error_message: error instanceof Error ? error.message : String(error || "Export failed."),
       progress_message: "Export failed.",
     }).catch((patchError) => console.error("failed to mark export failed", patchError));
     throw error;
+  } finally {
+    await stopHeartbeat().catch(() => {});
   }
 }
 
@@ -1747,7 +1753,7 @@ export async function runPortalPriceListExportJob(
       limit: "1",
     }).toString(),
   ).then((rows) => rows[0] || null);
-  if (!job || job.status === "finalized") return;
+  if (!job || !["queued", "running"].includes(job.status)) return;
   if (job.export_type !== "portal_price_list" || job.audience !== "portal") {
     throw new Error("Unsupported portal export job.");
   }
@@ -1762,17 +1768,16 @@ export async function runPortalPriceListExportJob(
   const marginPercent = Number(scope.marginPercent || 0);
   if (!inviteId || !brandId || !brandName || !Number.isFinite(marginPercent)) throw new Error("Portal export job is missing its scope.");
 
-  const startedAt = new Date().toISOString();
-  await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
-    status: "running",
-    started_at: job.started_at || startedAt,
-    progress_done: 0,
-    progress_total: null,
-    progress_message: "Building customer price rows from published prices.",
-    error_message: null,
-  });
-
+  const attempt = await claimPriceExportJob(supabaseUrl, serviceRoleKey, job);
+  if (!attempt) return;
+  const { patch } = attempt;
+  const stopHeartbeat = startPriceExportHeartbeat(patch);
   try {
+    await patch({
+      progress_done: 0,
+      progress_total: null,
+      progress_message: "Building customer price rows from published prices.",
+    });
     const invite = await fetchPortalInviteForExport(supabaseUrl, serviceRoleKey, job.organization_id, inviteId);
     await assertPortalExportJobCurrentContext(supabaseUrl, serviceRoleKey, job, invite);
     let rowCount = 0;
@@ -1803,7 +1808,7 @@ export async function runPortalPriceListExportJob(
         progressTotal = page.total;
         afterNormalizedCode = page.cursor;
 
-        await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+        await patch({
           progress_done: rowCount,
           progress_total: progressTotal,
           row_count: rowCount,
@@ -1824,6 +1829,7 @@ export async function runPortalPriceListExportJob(
     const fileName = `${sanitizeDownloadFileName(`portal-price-list-${brandName}-${stamp}`)}.xlsx`;
     const storagePath = `${job.organization_id}/portal-price-list/${job.id}/${randomUUID()}/${fileName}`;
     const contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    await patch();
     await uploadExportArtifact(supabaseUrl, serviceRoleKey, {
       bucket: EXPORT_STORAGE_BUCKET,
       path: storagePath,
@@ -1831,7 +1837,8 @@ export async function runPortalPriceListExportJob(
       body: workbook,
       createOnly: true,
     });
-    await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+    await stopHeartbeat();
+    await patch({
       status: "finalized",
       finalized_at: new Date().toISOString(),
       file_name: fileName,
@@ -1845,13 +1852,17 @@ export async function runPortalPriceListExportJob(
       progress_message: "Export file is ready.",
     });
   } catch (error) {
-    await patchExportJob(supabaseUrl, serviceRoleKey, job.id, {
+    await stopHeartbeat().catch(() => {});
+    if (error instanceof Error && error.message === "PRICE_EXPORT_LEASE_LOST") return;
+    await patch({
       status: "failed",
       failed_at: new Date().toISOString(),
       error_message: error instanceof Error ? error.message : String(error || "Export failed."),
       progress_message: "Export failed.",
     }).catch((patchError) => console.error("failed to mark portal export failed", patchError));
     throw error;
+  } finally {
+    await stopHeartbeat().catch(() => {});
   }
 }
 
