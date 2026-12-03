@@ -64,7 +64,7 @@ async function setup(t) {
       return null;
     end$$;`);
   await db.exec(await migration('20261117122504_catalog_dispatch_parent_lookup_performance'));
-  await db.exec(await migration('20261203172100_knorr_recurring_discovery'));
+  await db.exec(await migration('20261203132804_knorr_bounded_recurring_discovery'));
 
   await db.query('insert into organizations values($1)', [org]);
   await db.query("insert into profiles values($1,$2,'superadmin',true)", [actor, org]);
