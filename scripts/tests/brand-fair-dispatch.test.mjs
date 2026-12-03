@@ -67,9 +67,8 @@ test('queued brand and Elring jobs dispatch before failed or delayed admissions'
  await tick;
  assert.deepEqual(calls,[
   'next_catalog_brand_dispatch','next_catalog_elring_budget_dispatch','schedule_catalog_elring_job',
-  'admit_catalog_monroe_discovery','admit_catalog_wilmink_application','admit_catalog_knorr_application',
-  'admit_catalog_monroe_image_application','admit_catalog_monroe_fitment_application',
-  'admit_catalog_knorr_recurring_discovery',
+  'admit_catalog_knorr_recurring_discovery','admit_catalog_monroe_discovery','admit_catalog_wilmink_application',
+  'admit_catalog_knorr_application','admit_catalog_monroe_image_application','admit_catalog_monroe_fitment_application',
  ]);
  assert.deepEqual(reported.mock.calls.map(call=>call.arguments),[
   ['CATALOG_BRAND_ADMISSION_FAILED','admit_catalog_monroe_discovery','57014'],
@@ -87,6 +86,6 @@ test('a failed brand selection does not block Elring or scheduled admissions',as
   if(name==='next_catalog_brand_dispatch')return {error:{code:'57014'}};
   return {data:name==='next_catalog_elring_budget_dispatch'?job:null};
  }},target,send:async(url)=>{assert(url.endsWith('/catalog-elring-worker-background'));return new Response(null,{status:202});}});
- assert.equal(calls.at(-1),'admit_catalog_knorr_recurring_discovery');
+ assert.equal(calls.at(-1),'admit_catalog_monroe_fitment_application');
  assert.deepEqual(reported.mock.calls[0].arguments,['BRAND_DISPATCH_FAILED','BRAND_DISPATCH_SELECTION_FAILED']);
 });
