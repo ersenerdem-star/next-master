@@ -160,6 +160,8 @@ begin
 
   status_fn := replace(status_fn, status_projection, $replacement$select jsonb_build_object(
     'recurring',coalesce(bool_or(j.manifest->'wilmink_recurring'='true'::jsonb),false),
+    'currentPage',max(coalesce(substring(j.manifest->>'page_url' from '[?]page=([0-9]+)$'),'1')::integer)
+      filter(where j.manifest->'wilmink_recurring'='true'::jsonb),
     'pages',count(*)filter$replacement$);
   progress_fn := replace(progress_fn, pending_count, pending_count || $replacement$
     and j.manifest->'wilmink_recurring' is distinct from 'true'::jsonb$replacement$);

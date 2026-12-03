@@ -135,11 +135,12 @@ test('recurring Wilmink seals one read-only page and advances only from its veri
   await assert.rejects(rpc(db,'schedule_catalog_brand_job',[org,result.review_job,true]),/catalog_wilmink_recurring_stage_only/);
   assert.equal((await rpc(db,'get_catalog_wilmink_application_progress',[org,'wilmink_kolbenschmidt_v1'])).pendingProducts,0);
   const progress=await rpc(db,'get_catalog_wilmink_status',[org]);
-  assert.equal(progress.recurring,true);assert.equal(progress.pages,1);
+  assert.equal(progress.recurring,true);assert.equal(progress.pages,1);assert.equal(progress.currentPage,1);
 
   const next=await admitRecurring(db);assert(next);assert.notEqual(next,scheduled);
   const pageTwo=(await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[next])).rows[0];
   assert.equal(pageTwo.url,WILMINK_BRAND_URL+'?page=2');assert.equal((await currentSchedule(db)).page,2);
+  assert.equal((await rpc(db,'get_catalog_wilmink_status',[org])).currentPage,2);
   assert.equal(await admitRecurring(db),null);
   await finishPilot(db,next,{nextPage:null});await immediatelyDue(db);
   assert(await admitRecurring(db));assert.equal((await currentSchedule(db)).page,1);
