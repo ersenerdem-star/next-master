@@ -67,7 +67,7 @@ test('queued brand and Elring jobs dispatch before failed or delayed admissions'
  await tick;
  assert.deepEqual(calls,[
   'next_catalog_brand_dispatch','next_catalog_elring_budget_dispatch','schedule_catalog_elring_job',
-  'admit_catalog_knorr_recurring_discovery','admit_catalog_monroe_discovery','admit_catalog_wilmink_application',
+  'admit_catalog_knorr_recurring_discovery','admit_catalog_wilmink_recurring_discovery','admit_catalog_monroe_discovery','admit_catalog_wilmink_application',
   'admit_catalog_knorr_application','admit_catalog_monroe_image_application','admit_catalog_monroe_fitment_application',
  ]);
  assert.deepEqual(reported.mock.calls.map(call=>call.arguments),[

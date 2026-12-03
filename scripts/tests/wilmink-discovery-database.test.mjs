@@ -7,7 +7,7 @@ async function setup(){const db=new PGlite();await db.exec(`create role anon;cre
 create function auth.role()returns text language sql as $$select current_setting('request.jwt.claim.role',true)$$;
 create function current_profile_org_id()returns uuid language sql as $$select '${org}'::uuid$$;create function current_profile_role()returns text language sql as $$select 'superadmin'$$;
 create function normalize_part_code(text)returns text language sql immutable as $$select upper(regexp_replace($1,'[^a-zA-Z0-9]','','g'))$$;
-create table organizations(id uuid primary key);create table profiles(id uuid,organization_id uuid,role text,is_active boolean);create table brands(id uuid primary key,organization_id uuid,name text);
+create table organizations(id uuid primary key);create table profiles(id uuid primary key,organization_id uuid,role text,is_active boolean);create table brands(id uuid primary key,organization_id uuid,name text);
 create table catalog_external_sources(id uuid default gen_random_uuid(),organization_id uuid,source_key text,is_active boolean,license_posture text,credential_boundary text,rate_limit_posture text,metadata jsonb);
 create table catalog_products(id uuid primary key default gen_random_uuid(),organization_id uuid,brand_id uuid,product_code text,normalized_code text generated always as(normalize_part_code(product_code))stored,description text,description_tr text,weight_kg numeric,ean text,origin text,hs_code text,oem_no text,vehicle text,vehicle_model text,market_segment text,dimensions jsonb,updated_at timestamptz default now());
 create table catalog_product_source_records(organization_id uuid,catalog_product_id uuid,source_key text,source_url text,source_product_id text,source_version text,payload_fingerprint text,unique(organization_id,catalog_product_id,source_key,payload_fingerprint));
@@ -57,3 +57,122 @@ test('source revocation preserves pending work and an out-of-assortment signal n
 test('EAN conflicts are visible holds while exact article matches remain counted separately',async()=>{const db=await setup();try{
  await db.exec("update catalog_products set ean='9999999999999'");const {j,page,product}=await ready(db);assert.deepEqual(product.fields,{});await rpc(db,'complete_catalog_wilmink_discovery',[org,j.id,j.lease_token,page,[product]]);const status=await rpc(db,'get_catalog_wilmink_status',[org]);assert.equal(status.matched,1);assert.equal(status.held,1);assert.equal((await db.query('select ean from catalog_products')).rows[0].ean,'9999999999999');
 }finally{await db.close();}});
+
+const admitRecurring=db=>rpc(db,'admit_catalog_wilmink_recurring_discovery');
+const scheduleTable='catalog_wilmink_discovery_schedule';
+const currentSchedule=async db=>(await db.query(`select * from ${scheduleTable} where organization_id=$1`,[org])).rows[0];
+
+async function setupRecurring(){
+ const db=await setup();
+ try{
+  await db.exec(`update catalog_external_sources set metadata=metadata||'{"approval_reference":"user-kolbenschmidt-engine-from-wilmink-2026-10-21"}'::jsonb;`);
+  for(const file of ['20261023114529_catalog_wilmink_autonomous_completion.sql','20261023120415_catalog_wilmink_progress.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  await db.exec(`create function public.admit_catalog_knorr_application() returns jsonb language plpgsql as $$begin perform 1 from public.catalog_brand_jobs child join public.catalog_brand_jobs parent on parent.id::text=child.manifest->>'discovery_job' where false;return null;end$$;`);
+  for(const file of ['20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261203133311_wilmink_kolbenschmidt_recurring_discovery.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  return db;
+ }catch(error){await db.close();throw error;}
+}
+
+async function schedulePilot(db,enabled=true){
+ await db.query(`insert into ${scheduleTable} (organization_id,created_by,enabled,next_at,interval_days)
+  values ($1,$2,$3,now()-interval '1 minute',1)`,[org,actor,enabled]);
+}
+const immediatelyDue=db=>db.query(`update ${scheduleTable} set next_at=now()-interval '1 second' where organization_id=$1`,[org]);
+
+async function finishPilot(db,id,{nextPage=2}={}){
+ const claim=await rpc(db,'claim_catalog_brand_job',[org,id]);
+ assert(claim);
+ const before=(await db.query('select to_jsonb(p)b from catalog_products p')).rows[0].b;
+ const sourceProduct=parseWilminkProduct(html,{sourceUrl:url});
+ const product=wilminkReview(sourceProduct,before);
+ const sourcePage=parseInt(new URL(claim.manifest.page_url).searchParams.get('page')||'1',10);
+ const page={pageUrl:claim.manifest.page_url,page:sourcePage,pageFingerprint:'a'.repeat(64),urls:[url],
+  nextUrl:nextPage===null?null:WILMINK_BRAND_URL+'?page='+nextPage,lastPage:349};
+ await rpc(db,'checkpoint_catalog_brand_job',[org,claim.id,claim.lease_token,0,null,{page,captured:[product]},'pending',null,false,null]);
+ return {before,product,result:await rpc(db,'complete_catalog_wilmink_discovery',[org,claim.id,claim.lease_token,page,[product]])};
+}
+
+test('recurring Wilmink scheduling is opt-in, organization-scoped and continuously checks source authorization',async()=>{
+ const db=await setupRecurring();try{
+  assert.equal(await admitRecurring(db),null);
+  await schedulePilot(db,false);assert.equal(await admitRecurring(db),null);
+  await db.query(`update ${scheduleTable} set enabled=true,next_at=now()+interval '1 day' where organization_id=$1`,[org]);
+  assert.equal(await admitRecurring(db),null);
+  await immediatelyDue(db);
+  await db.exec('update profiles set is_active=false');assert.equal(await admitRecurring(db),null);
+  await db.exec('update profiles set is_active=true;update catalog_external_sources set is_active=false');assert.equal(await admitRecurring(db),null);
+  await db.exec('update catalog_external_sources set is_active=true');
+  const unauthorizedOrg=crypto.randomUUID();
+  await db.query('insert into organizations values($1)',[unauthorizedOrg]);
+  await db.query(`update ${scheduleTable} set organization_id=$1 where organization_id=$2`,[unauthorizedOrg,org]);
+  assert.equal(await admitRecurring(db),null);
+  assert.equal((await db.query('select count(*)::int n from catalog_brand_jobs')).rows[0].n,0);
+  for(const role of ['anon','authenticated']){
+   const rights=(await db.query(`select has_function_privilege($1,'admit_catalog_wilmink_recurring_discovery()','execute') rpc,
+    has_table_privilege($1,'${scheduleTable}','insert') scheduling`,[role])).rows[0];
+   assert.deepEqual(rights,{rpc:false,scheduling:false});
+  }
+  await db.exec("set request.jwt.claim.role='authenticated'");
+  await assert.rejects(admitRecurring(db),/WILMINK_SERVICE_REQUIRED/);
+ }finally{await db.close();}
+});
+
+test('recurring Wilmink seals one read-only page and advances only from its verified next URL',async()=>{
+ const db=await setupRecurring();try{
+  await schedulePilot(db);
+  const scheduled=await admitRecurring(db);assert(scheduled);
+  const first=await currentSchedule(db);
+  assert.equal(first.last_job_id,scheduled);assert.equal(first.page,1);assert(new Date(first.next_at)>new Date());
+  assert.equal(await admitRecurring(db),null);await immediatelyDue(db);assert.equal(await admitRecurring(db),null);
+
+  const {before,product,result}=await finishPilot(db,scheduled);
+  assert.equal(result.next_job,null);assert.equal(result.matched,1);
+  const receipt=(await db.query('select manifest,mode,status from catalog_brand_jobs where id=$1',[result.review_job])).rows[0];
+  assert.equal(receipt.manifest.wilmink_recurring,true);assert.equal(receipt.manifest.discovery_job,scheduled);
+  assert.equal(receipt.mode,'stage');assert.equal(receipt.status,'reviewed');assert.deepEqual(receipt.manifest.codes,['41504600']);
+  assert.equal((await db.query("select metadata->'automatic_apply' granted from catalog_external_sources")).rows[0].granted,true);
+  assert.equal(await rpc(db,'admit_catalog_wilmink_application'),null);
+  await assert.rejects(rpc(db,'schedule_catalog_brand_job',[org,result.review_job,true]),/catalog_wilmink_recurring_stage_only/);
+  assert.equal((await rpc(db,'get_catalog_wilmink_application_progress',[org,'wilmink_kolbenschmidt_v1'])).pendingProducts,0);
+  const progress=await rpc(db,'get_catalog_wilmink_status',[org]);
+  assert.equal(progress.recurring,true);assert.equal(progress.pages,1);
+
+  const next=await admitRecurring(db);assert(next);assert.notEqual(next,scheduled);
+  const pageTwo=(await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[next])).rows[0];
+  assert.equal(pageTwo.url,WILMINK_BRAND_URL+'?page=2');assert.equal((await currentSchedule(db)).page,2);
+  assert.equal(await admitRecurring(db),null);
+  await finishPilot(db,next,{nextPage:null});await immediatelyDue(db);
+  assert(await admitRecurring(db));assert.equal((await currentSchedule(db)).page,1);
+  assert.equal(product.code,'41504600');
+  assert.deepEqual((await db.query('select to_jsonb(p)b from catalog_products p')).rows[0].b,before);
+  assert.equal((await db.query('select value::float from price_guard')).rows[0].value,99.25);
+  assert.equal((await db.query('select count(*)::int n from catalog_brand_item_applications')).rows[0].n,0);
+ }finally{await db.close();}
+});
+
+test('terminal source failure keeps the recurring job reference for diagnosis',async()=>{
+ const db=await setupRecurring();try{
+  await schedulePilot(db);
+  const job=await admitRecurring(db);
+  await db.query("update catalog_brand_jobs set status='failed',error_message='WILMINK_HTTP_403' where id=$1",[job]);
+  await immediatelyDue(db);assert.equal(await admitRecurring(db),null);
+  assert.equal((await currentSchedule(db)).last_job_id,job);
+  assert.equal((await db.query('select count(*)::int n from catalog_brand_jobs')).rows[0].n,1);
+ }finally{await db.close();}
+});
+
+test('ordinary Wilmink scan still has its existing continuation and approved publish mode',async()=>{
+ const db=await setupRecurring();try{
+  await schedulePilot(db);
+  const pilot=await admitRecurring(db);assert(pilot);
+  const {j,page,product}=await ready(db);
+  assert.notEqual(j.id,pilot);assert.notEqual(j.manifest.wilmink_recurring,true);
+  const result=await rpc(db,'complete_catalog_wilmink_discovery',[org,j.id,j.lease_token,page,[product]]);
+  assert(result.next_job);
+  const next=(await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[result.next_job])).rows[0];
+  assert.equal(next.url,WILMINK_BRAND_URL+'?page=2');
+  const admitted=await rpc(db,'admit_catalog_wilmink_application');
+  assert.equal(admitted.id,result.review_job);
+  assert.equal((await db.query('select mode from catalog_brand_jobs where id=$1',[admitted.id])).rows[0].mode,'publish');
+ }finally{await db.close();}
+});

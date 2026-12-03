@@ -16,6 +16,7 @@ type DispatchOptions = {
 
 const admissions = [
  'admit_catalog_knorr_recurring_discovery',
+ 'admit_catalog_wilmink_recurring_discovery',
  'admit_catalog_monroe_discovery',
  'admit_catalog_wilmink_application',
  'admit_catalog_knorr_application',

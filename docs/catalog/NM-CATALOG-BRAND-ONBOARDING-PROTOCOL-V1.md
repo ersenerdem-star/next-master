@@ -217,6 +217,19 @@ recurring marker and remain in review mode. Verify the scheduled job, source
 receipt, next page and absence of publication receipts in the pilot before
 adding schedules for other brands.
 
+### Recurring Wilmink pilot
+
+The opt-in schedule covers the registered Kolbenschmidt listing and uses the
+existing shared Wilmink request budget. Each admission creates one listing-page
+job. The same worker checks product identity, preserves the manufacturer code,
+and saves a checkpoint while reading the detail pages.
+
+The next scheduled job uses the verified next URL from the last reviewed page.
+The final page returns the cursor to page one for the next cycle. A terminal
+source failure retains the existing job and cursor for diagnosis. The listing
+job and its product evidence stay in review mode. Ordinary manual scans keep
+their current continuation and application flows.
+
 ## All-brand engine rollout — 2026-10-20
 
 ### Recovery of stopped catalog engines — 2026-10-23
