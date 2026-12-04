@@ -68,7 +68,7 @@ async function setupRecurring(){
   await db.exec(`update catalog_external_sources set metadata=metadata||'{"approval_reference":"user-kolbenschmidt-engine-from-wilmink-2026-10-21"}'::jsonb;`);
   for(const file of ['20261023114529_catalog_wilmink_autonomous_completion.sql','20261023120415_catalog_wilmink_progress.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
   await db.exec(`create function public.admit_catalog_knorr_application() returns jsonb language plpgsql as $$begin perform 1 from public.catalog_brand_jobs child join public.catalog_brand_jobs parent on parent.id::text=child.manifest->>'discovery_job' where false;return null;end$$;`);
-  for(const file of ['20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261203133311_wilmink_kolbenschmidt_recurring_discovery.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  for(const file of ['20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261204080557_wilmink_kolbenschmidt_recurring_discovery.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
   return db;
  }catch(error){await db.close();throw error;}
 }
