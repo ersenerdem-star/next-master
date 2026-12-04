@@ -97,7 +97,7 @@ async function setupRecurring({support=false}={}){
     '20261024200000_wilmink_glyco_goetze_nural_support.sql');
   await db.exec(`create function public.admit_catalog_knorr_application() returns jsonb language plpgsql as $$begin perform 1 from public.catalog_brand_jobs child join public.catalog_brand_jobs parent on parent.id::text=child.manifest->>'discovery_job' where false;return null;end$$;`);
   await migrate('20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261204080557_wilmink_kolbenschmidt_recurring_discovery.sql');
-  if(support)await migrate('20261204082810_wilmink_support_recurring_discovery.sql');
+  if(support)await migrate('20261204083528_wilmink_support_recurring_discovery.sql');
   return db;
  }catch(error){await db.close();throw error;}
 }
