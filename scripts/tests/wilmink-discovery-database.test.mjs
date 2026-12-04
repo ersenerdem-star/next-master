@@ -66,8 +66,9 @@ const supportTable='catalog_wilmink_support_schedule';
 const elringListing='https://www.wilminkengineparts.com/en/brands/elring';
 const elringUrl='https://www.wilminkengineparts.com/en/shaft-seal-crankshaft/wg1194774';
 const elringHtml=readFileSync(new URL('./fixtures/wilmink-elring-product.html',import.meta.url),'utf8');
+const supportCompletionRepair=readFileSync(new URL('../../supabase/migrations/20261204090900_wilmink_support_completion_brands.sql',import.meta.url),'utf8');
 
-async function setupRecurring({support=false}={}){
+async function setupRecurring({support=false,repair=true}={}){
  const db=await setup();
  try{
   await db.exec(`update catalog_external_sources set metadata=metadata||'{"approval_reference":"user-kolbenschmidt-engine-from-wilmink-2026-10-21"}'::jsonb;`);
@@ -98,6 +99,7 @@ async function setupRecurring({support=false}={}){
   await db.exec(`create function public.admit_catalog_knorr_application() returns jsonb language plpgsql as $$begin perform 1 from public.catalog_brand_jobs child join public.catalog_brand_jobs parent on parent.id::text=child.manifest->>'discovery_job' where false;return null;end$$;`);
   await migrate('20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261204080557_wilmink_kolbenschmidt_recurring_discovery.sql');
   if(support)await migrate('20261204083528_wilmink_support_recurring_discovery.sql');
+  if(support&&repair)await db.exec(supportCompletionRepair);
   return db;
  }catch(error){await db.close();throw error;}
 }
@@ -344,3 +346,40 @@ test('manual Wilmink support retains its existing chain and approved publication
   assert.equal((await db.query('select mode from catalog_brand_jobs where id=$1',[admitted.id])).rows[0].mode,'publish');
  }finally{await db.close();}
 });
+
+for(const name of ['Glyco','Goetze']){
+ test(`${name} resumes a saved review and admits its verified second page after the completion repair`,async()=>{
+  const db=await setupRecurring({support:true,repair:false});try{
+   await scheduleSupport(db,name);
+   const first=await admitSupport(db);assert(first);
+   const finish=await readySupport(db,first);
+   await assert.rejects(finish(),/WILMINK_LEASE_INVALID/);
+   const saved=(await db.query('select checkpoint from catalog_brand_job_items where job_id=$1',[first])).rows[0].checkpoint;
+   const previous=(await db.query('select lease_token from catalog_brand_jobs where id=$1',[first])).rows[0].lease_token;
+   await rpc(db,'checkpoint_catalog_brand_job',[org,first,previous,0,null,saved,'pending','WILMINK_LEASE_INVALID',false,'failed']);
+
+   await db.exec(supportCompletionRepair);
+   await rpc(db,'schedule_catalog_brand_job',[org,first,false]);
+   const resumed=await rpc(db,'claim_catalog_brand_job',[org,first]);assert(resumed);
+   assert.notEqual(resumed.lease_token,previous);
+   assert.deepEqual((await db.query('select checkpoint from catalog_brand_job_items where job_id=$1',[first])).rows[0].checkpoint,saved);
+   await assert.rejects(finish(),/WILMINK_LEASE_INVALID/);
+   const result=await rpc(db,'complete_catalog_wilmink_support',[org,first,resumed.lease_token,saved.page,saved.captured]);
+   assert.equal(result.matched,1);assert.equal(result.next_job,null);
+   const child=(await db.query('select manifest,mode,status from catalog_brand_jobs where id=$1',[result.review_job])).rows[0];
+   assert.equal(child.manifest.wilmink_recurring,true);assert.equal(child.manifest.discovery_job,first);
+   assert.equal(child.mode,'stage');assert.equal(child.status,'reviewed');
+   assert.equal(await rpc(db,'admit_catalog_wilmink_application'),null);
+   assert.equal(await admitSupport(db),null);
+
+   await db.query(`update ${supportTable} set next_at=now()-interval '1 second' where brand=$1`,[name]);
+   const second=await admitSupport(db);assert(second);assert.notEqual(second,first);
+   const secondPage=(await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[second])).rows[0].url;
+   assert.equal(secondPage,saved.page.nextUrl);
+   const secondResult=await (await readySupport(db,second,{nextPage:null}))();
+   assert.equal(secondResult.matched,1);assert.equal(secondResult.next_job,null);
+   assert.equal((await supportStatus(db,name)).currentPage,2);
+   assert.equal((await db.query('select count(*)::int n from catalog_brand_item_applications')).rows[0].n,0);
+  }finally{await db.close();}
+ });
+}
