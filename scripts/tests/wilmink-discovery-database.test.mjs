@@ -62,13 +62,42 @@ const admitRecurring=db=>rpc(db,'admit_catalog_wilmink_recurring_discovery');
 const scheduleTable='catalog_wilmink_discovery_schedule';
 const currentSchedule=async db=>(await db.query(`select * from ${scheduleTable} where organization_id=$1`,[org])).rows[0];
 
-async function setupRecurring(){
+const supportTable='catalog_wilmink_support_schedule';
+const elringListing='https://www.wilminkengineparts.com/en/brands/elring';
+const elringUrl='https://www.wilminkengineparts.com/en/shaft-seal-crankshaft/wg1194774';
+const elringHtml=readFileSync(new URL('./fixtures/wilmink-elring-product.html',import.meta.url),'utf8');
+
+async function setupRecurring({support=false}={}){
  const db=await setup();
  try{
   await db.exec(`update catalog_external_sources set metadata=metadata||'{"approval_reference":"user-kolbenschmidt-engine-from-wilmink-2026-10-21"}'::jsonb;`);
-  for(const file of ['20261023114529_catalog_wilmink_autonomous_completion.sql','20261023120415_catalog_wilmink_progress.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  const migrate=async(...files)=>{for(const file of files)await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));};
+  if(support){
+   await db.exec(`alter table catalog_external_sources add column display_name text, add column base_url text,
+      add column robots_posture text, add unique (organization_id,source_key);`);
+   for(const name of ['Elring','Mahle','Glyco','Goetze']){
+    const id=crypto.randomUUID();
+    await db.query('insert into brands values($1,$2,$3)',[id,org,name]);
+    await db.query(`insert into catalog_products (organization_id,brand_id,product_code,ean,oem_no)
+      values($1,$2,$3,$4,'OLD')`,[org,id,...(name==='Elring'?['750.330','4041248525906']:['41504600','4028977841316'])]);
+    if(!['Elring','Mahle'].includes(name))continue;
+    const slug=name.toLowerCase();
+    const metadata={brand_engine_read_allowed:true,brand_engine_enrichment_allowed:true,listing_available:true,
+      allowed_brands:[name],approval_actor:'owner',publication_approval_reference:'request',
+      approval_reference:'user-wilmink-support-elring-ina-continue-2026-10-22'};
+    await db.query(`insert into catalog_external_sources (organization_id,source_key,display_name,base_url,is_active,
+      license_posture,robots_posture,credential_boundary,rate_limit_posture,metadata)
+      values($1,$2,$3,$4,true,'internal_review_required','allowed','none','bounded',$5)`,
+     [org,`wilmink_${slug}_support_v1`,name,`https://www.wilminkengineparts.com/en/brands/${slug}`,JSON.stringify(metadata)]);
+   }
+   await migrate('20261022105853_wilmink_elring_ina_support.sql','20261022111100_wilmink_support_hold_details.sql');
+  }
+  await migrate('20261023114529_catalog_wilmink_autonomous_completion.sql','20261023120415_catalog_wilmink_progress.sql');
+  if(support)await migrate('20261023193751_mahle_wilmink_support.sql','20261024193000_catalog_dispatch_source_gate.sql',
+    '20261024200000_wilmink_glyco_goetze_nural_support.sql');
   await db.exec(`create function public.admit_catalog_knorr_application() returns jsonb language plpgsql as $$begin perform 1 from public.catalog_brand_jobs child join public.catalog_brand_jobs parent on parent.id::text=child.manifest->>'discovery_job' where false;return null;end$$;`);
-  for(const file of ['20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261204080557_wilmink_kolbenschmidt_recurring_discovery.sql'])await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  await migrate('20261117122504_catalog_dispatch_parent_lookup_performance.sql','20261204080557_wilmink_kolbenschmidt_recurring_discovery.sql');
+  if(support)await migrate('20261204082810_wilmink_support_recurring_discovery.sql');
   return db;
  }catch(error){await db.close();throw error;}
 }
@@ -183,6 +212,133 @@ test('ordinary Wilmink scan still has its existing continuation and approved pub
   assert(result.next_job);
   const next=(await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[result.next_job])).rows[0];
   assert.equal(next.url,WILMINK_BRAND_URL+'?page=2');
+  const admitted=await rpc(db,'admit_catalog_wilmink_application');
+  assert.equal(admitted.id,result.review_job);
+  assert.equal((await db.query('select mode from catalog_brand_jobs where id=$1',[admitted.id])).rows[0].mode,'publish');
+ }finally{await db.close();}
+});
+
+const admitSupport=db=>rpc(db,'admit_catalog_wilmink_support_recurring_discovery');
+const supportStatus=(db,name='Elring')=>rpc(db,'get_catalog_wilmink_support_status',[org,name]);
+
+async function scheduleSupport(db,name,{enabled=true,minutesAgo=1}={}){
+ await db.query(`insert into ${supportTable} (organization_id,brand,created_by,enabled,next_at,interval_days)
+  values ($1,$2,$3,$4,now()-make_interval(mins=>$5),1)`,[org,name,actor,enabled,minutesAgo]);
+}
+
+async function readySupport(db,id,{nextPage=2,lastPage}={}){
+ const claim=await rpc(db,'claim_catalog_brand_job',[org,id]);
+ assert(claim);
+ const name=claim.manifest.brand;
+ const before=(await db.query('select to_jsonb(p)b from catalog_products p join brands b on b.id=p.brand_id where b.name=$1',[name])).rows[0].b;
+ const sourceUrl=name==='Elring'?elringUrl:url;
+ const productHtml=name==='Elring'?elringHtml:html.replaceAll('Kolbenschmidt',name);
+ const product=wilminkReview(parseWilminkProduct(productHtml,{sourceUrl,expectedBrand:name}),before);
+ const sourcePage=Number(new URL(claim.manifest.page_url).searchParams.get('page')||1);
+ const listing=elringListing.replace('elring',name.toLowerCase());
+ const page={pageUrl:claim.manifest.page_url,page:sourcePage,pageFingerprint:'b'.repeat(64),urls:[sourceUrl],
+  nextUrl:nextPage===null?null:`${listing}?page=${nextPage}`,lastPage:lastPage??(nextPage===null?sourcePage:349)};
+ await rpc(db,'checkpoint_catalog_brand_job',[org,claim.id,claim.lease_token,0,null,{page,captured:[product]},'pending',null,false,null]);
+ return ()=>rpc(db,'complete_catalog_wilmink_support',[org,claim.id,claim.lease_token,page,[product]]);
+}
+
+test('recurring support seals Elring review receipts and continues from the next source page without publishing',async()=>{
+ const db=await setupRecurring({support:true});try{
+  const before=(await db.query('select to_jsonb(p)b from catalog_products p order by p.id')).rows;
+  const price=(await db.query('select * from price_guard')).rows;
+  assert.equal(await admitSupport(db),null);
+  await scheduleSupport(db,'Elring');
+  const first=await admitSupport(db);assert(first);
+  assert.equal(await admitSupport(db),null);
+  const queued=await supportStatus(db);
+  assert.equal(queued.active,1);assert.equal(queued.currentPage,1);assert.equal(queued.recurring,true);
+
+  const finish=await readySupport(db,first);
+  await db.exec("update catalog_external_sources set robots_posture='unknown' where source_key='wilmink_elring_support_v1'");
+  await assert.rejects(finish(),/WILMINK_SOURCE_UNAVAILABLE/);
+  await db.exec("update catalog_external_sources set robots_posture='allowed' where source_key='wilmink_elring_support_v1'");
+  const result=await finish();
+  assert.equal(result.next_job,null);assert.equal(result.matched,1);
+  const child=(await db.query('select manifest,mode,status from catalog_brand_jobs where id=$1',[result.review_job])).rows[0];
+  assert.equal(child.manifest.wilmink_recurring,true);assert.equal(child.manifest.discovery_job,first);
+  assert.equal(child.mode,'stage');assert.equal(child.status,'reviewed');assert.deepEqual(child.manifest.codes,['750.330']);
+  assert.equal((await db.query("select metadata->'automatic_apply' granted from catalog_external_sources where source_key='wilmink_elring_support_v1'")).rows[0].granted,true);
+  assert.equal(await rpc(db,'admit_catalog_wilmink_application'),null);
+  await assert.rejects(rpc(db,'schedule_catalog_brand_job',[org,result.review_job,true]),/catalog_wilmink_recurring_stage_only/);
+  assert.equal((await rpc(db,'get_catalog_wilmink_application_progress',[org,'wilmink_elring_support_v1'])).pendingProducts,0);
+  const done=await supportStatus(db);
+  assert.equal(done.pages,1);assert.equal(done.matched,1);assert.equal(done.currentPage,1);
+
+  assert.equal(await admitSupport(db),null);
+  await db.query(`update ${supportTable} set next_at=now()-interval '1 second' where brand='Elring'`);
+  const substituteNext=next=>db.query(`update catalog_brand_job_items
+   set observation=jsonb_set(observation,'{page,nextUrl}',to_jsonb($1::text)) where job_id=$2`,[next,first]);
+  await substituteNext('https://www.wilminkengineparts.com/en/brands/mahle?page=2');
+  assert.equal(await admitSupport(db),null);
+  await substituteNext(`${elringListing}?page=2`);
+  const second=await admitSupport(db);assert(second);assert.notEqual(second,first);
+  assert.equal((await db.query("select manifest->>'page_url' url from catalog_brand_jobs where id=$1",[second])).rows[0].url,`${elringListing}?page=2`);
+  assert.equal((await supportStatus(db)).currentPage,2);
+  await (await readySupport(db,second,{nextPage:null}))();
+  await db.query(`update ${supportTable} set next_at=now()-interval '1 second' where brand='Elring'`);
+  const restart=await admitSupport(db);assert(restart);
+  assert.equal((await supportStatus(db)).currentPage,1);
+  assert.deepEqual((await db.query('select to_jsonb(p)b from catalog_products p order by p.id')).rows,before);
+  assert.deepEqual((await db.query('select * from price_guard')).rows,price);
+  assert.equal((await db.query('select count(*)::int n from catalog_brand_item_applications')).rows[0].n,0);
+ }finally{await db.close();}
+});
+
+test('recurring support excludes unauthorized listings and admits one brand until the outstanding job finishes',async()=>{
+ const db=await setupRecurring({support:true});try{
+  await scheduleSupport(db,'Elring',{enabled:false,minutesAgo:3});
+  assert.equal(await admitSupport(db),null);
+  await db.exec(`update ${supportTable} set enabled=true;update catalog_external_sources
+   set base_url='https://example.invalid/en/brands/elring' where source_key='wilmink_elring_support_v1'`);
+  assert.equal(await admitSupport(db),null);
+  await db.query('update catalog_external_sources set base_url=$1,robots_posture=null where source_key=$2',[elringListing,'wilmink_elring_support_v1']);
+  assert.equal(await admitSupport(db),null);
+  await db.exec("update catalog_external_sources set robots_posture='allowed',metadata=metadata||'{\"listing_available\":false}'::jsonb where source_key='wilmink_elring_support_v1'");
+  assert.equal(await admitSupport(db),null);
+  await db.exec("update catalog_external_sources set metadata=metadata||'{\"listing_available\":true}'::jsonb where source_key='wilmink_elring_support_v1';update profiles set is_active=false");
+  assert.equal(await admitSupport(db),null);
+  await db.exec('update profiles set is_active=true');
+  const otherOrg=crypto.randomUUID();
+  await db.query('insert into organizations values($1)',[otherOrg]);
+  await db.query(`update ${supportTable} set organization_id=$1`,[otherOrg]);
+  assert.equal(await admitSupport(db),null);
+  await db.query(`update ${supportTable} set organization_id=$1`,[org]);
+  for(const role of ['anon','authenticated']){
+   const rights=(await db.query(`select has_function_privilege($1,'admit_catalog_wilmink_support_recurring_discovery()','execute') rpc,
+    has_table_privilege($1,'${supportTable}','insert') scheduling`,[role])).rows[0];
+   assert.deepEqual(rights,{rpc:false,scheduling:false});
+  }
+  await db.exec("set request.jwt.claim.role='authenticated'");
+  await assert.rejects(admitSupport(db),/WILMINK_SERVICE_REQUIRED/);
+  await db.exec("set request.jwt.claim.role='service_role'");
+  await scheduleSupport(db,'Mahle');
+  const elring=await admitSupport(db);assert(elring);
+  assert.equal(await admitSupport(db),null);
+  await db.query("update catalog_brand_jobs set status='paused' where id=$1",[elring]);
+  assert.equal(await admitSupport(db),null);
+  await db.query("update catalog_brand_jobs set status='failed',error_message='WILMINK_HTTP_503',updated_at=now()-interval '20 minutes' where id=$1",[elring]);
+  assert.equal(await rpc(db,'next_catalog_brand_dispatch'),null);
+  await db.query(`update ${supportTable} set next_at=now()-interval '2 minutes' where brand='Elring'`);
+  const mahle=await admitSupport(db);assert(mahle);assert.notEqual(mahle,elring);
+  assert.equal((await supportStatus(db,'Mahle')).currentPage,1);
+  assert.equal((await db.query(`select last_job_id from ${supportTable} where brand='Elring'`)).rows[0].last_job_id,elring);
+ }finally{await db.close();}
+});
+
+test('manual Wilmink support retains its existing chain and approved publication',async()=>{
+ const db=await setupRecurring({support:true});try{
+  await scheduleSupport(db,'Elring');
+  const recurring=await admitSupport(db);assert(recurring);
+  const manual=await rpc(db,'start_catalog_wilmink_support',[org,actor,crypto.randomUUID(),'Elring',[]]);
+  assert.notEqual(manual.id,recurring);assert.notEqual(manual.manifest.wilmink_recurring,true);
+  const result=await (await readySupport(db,manual.id))();
+  assert(result.next_job);
+  assert.equal((await supportStatus(db)).recurring,false);
   const admitted=await rpc(db,'admit_catalog_wilmink_application');
   assert.equal(admitted.id,result.review_job);
   assert.equal((await db.query('select mode from catalog_brand_jobs where id=$1',[admitted.id])).rows[0].mode,'publish');

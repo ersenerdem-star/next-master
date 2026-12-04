@@ -29,6 +29,10 @@ export async function runWilminkDiscovery({db,organizationId,job,maxMs=210000,re
  try{
   if(source.error||found.error)throw Error('WILMINK_SOURCE_UNAVAILABLE');
   if(!([WILMINK_SCAN,WILMINK_SUPPORT_SCAN].includes(job.manifest.adapter))||(!support&&config.brand!=='Kolbenschmidt')||job.manifest.brand!==config.brand||job.manifest.source_key!==config.sourceKey||job.mode!=='stage'||!source.data.is_active||!['allowed','internal_review_required'].includes(source.data.license_posture)||source.data.credential_boundary!=='none'||source.data.rate_limit_posture!=='bounded'||source.data.metadata?.brand_engine_read_allowed!==true||!source.data.metadata?.allowed_brands?.includes(config.brand))throw Error('WILMINK_SOURCE_UNAVAILABLE');
+  if(support && job.manifest.wilmink_recurring===true && (
+    job.manifest.urls || !config.pageUrl || source.data.base_url!==config.pageUrl ||
+    source.data.robots_posture!=='allowed' || source.data.metadata?.listing_available!==true
+  ))throw Error('WILMINK_SOURCE_UNAVAILABLE');
   const brand=await db.from('brands').select('id').eq('organization_id',organizationId).eq('name',config.brand).single();if(brand.error)throw Error('WILMINK_BRAND_UNAVAILABLE');
   // Older workers shortened the saved receipt when the same WG article had
   // multiple URLs. Restart only this page if its ordered receipt is damaged.
