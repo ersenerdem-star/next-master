@@ -48,6 +48,7 @@ test('queued brand and Elring jobs dispatch before failed or delayed admissions'
    await blocked.promise;
    return {error:{code:'57014'}};
   }
+  if(name==='admit_catalog_wilmink_support_recurring_discovery')return {error:{code:'57014'}};
   if(name==='admit_catalog_wilmink_application')return {error:{code:'57014'}};
   if(name==='admit_catalog_knorr_application')throw Error('timeout');
   if(name==='admit_catalog_monroe_image_application')return {error:{code:'57014'}};
@@ -67,10 +68,12 @@ test('queued brand and Elring jobs dispatch before failed or delayed admissions'
  await tick;
  assert.deepEqual(calls,[
   'next_catalog_brand_dispatch','next_catalog_elring_budget_dispatch','schedule_catalog_elring_job',
-  'admit_catalog_knorr_recurring_discovery','admit_catalog_wilmink_recurring_discovery','admit_catalog_monroe_discovery','admit_catalog_wilmink_application',
+  'admit_catalog_knorr_recurring_discovery','admit_catalog_wilmink_recurring_discovery','admit_catalog_wilmink_support_recurring_discovery',
+  'admit_catalog_monroe_discovery','admit_catalog_wilmink_application',
   'admit_catalog_knorr_application','admit_catalog_monroe_image_application','admit_catalog_monroe_fitment_application',
  ]);
  assert.deepEqual(reported.mock.calls.map(call=>call.arguments),[
+  ['CATALOG_BRAND_ADMISSION_FAILED','admit_catalog_wilmink_support_recurring_discovery','57014'],
   ['CATALOG_BRAND_ADMISSION_FAILED','admit_catalog_monroe_discovery','57014'],
   ['CATALOG_BRAND_ADMISSION_FAILED','admit_catalog_wilmink_application','57014'],
   ['CATALOG_BRAND_ADMISSION_FAILED','admit_catalog_knorr_application'],

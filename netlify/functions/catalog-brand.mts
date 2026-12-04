@@ -55,7 +55,7 @@ export default async(req:Request)=>{
  if(action!=='start'){
   const selected=await db.from('catalog_brand_jobs').select('manifest').eq('id',body.jobId).eq('organization_id',org).maybeSingle();
   if(selected.error||!matchesBrandEngineJob(selected.data,def)||(wilmink&&selected.data?.manifest?.adapter!=='brand-exact.v1'))return json({error:'BRAND_JOB_SCOPE_MISMATCH'},400);
-  if(action==='publish'&&def.family==='wilmink_kolbenschmidt'&&selected.data?.manifest?.wilmink_recurring===true)return json({error:'WILMINK_RECURRING_REVIEW_ONLY'},409);
+  if(action==='publish'&&wilmink&&selected.data?.manifest?.wilmink_recurring===true)return json({error:'WILMINK_RECURRING_REVIEW_ONLY'},409);
   if(action==='publish'&&def.family==='knorr_bremse'&&selected.data?.manifest?.knorr_recurring===true)return json({error:'KNORR_RECURRING_REVIEW_ONLY'},409);
   if(action==='publish'&&selected.data?.manifest?.adapter==='knorr-official-discovery.v1')return json({error:'KNORR_DISCOVERY_REVIEW_ONLY'},409);
   if(action==='publish'&&[MONROE_DISCOVERY_ADAPTER,MONROE_DISCOVERY_REVIEW_ADAPTER].includes(selected.data?.manifest?.adapter))return json({error:'MONROE_DISCOVERY_REVIEW_ONLY'},409);

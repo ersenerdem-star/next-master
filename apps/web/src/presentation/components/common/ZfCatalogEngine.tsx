@@ -60,7 +60,7 @@ export function ZfCatalogEngine({brand,defaultCode='',onClose,onPublished,engine
  const discover=async()=>{setBusy(true);setError('');try{await actOnBrandEngineJob(brand,{action:'discover',requestId:crypto.randomUUID(),urls:urls.split(/\s+/).filter(Boolean)},sourceKey);setNotice(tr?'Wilmink taraması sıraya alındı; arka planda devam edecek.':'Wilmink discovery queued; it continues in the background.');await load();}catch(e){setError(e instanceof Error?e.message:'WILMINK_DISCOVERY_FAILED');}finally{setBusy(false);}};
  const job=data?.jobs.find(j=>j.id===jobId);
  const knorrRecurring=generic&&brand==='Knorr-Bremse'&&job?.manifest.knorr_recurring===true;
- const wilminkRecurring=wilmink&&brand==='Kolbenschmidt'&&job?.manifest.wilmink_recurring===true;
+ const wilminkRecurring=wilmink&&job?.manifest.wilmink_recurring===true;
  useEffect(()=>{if(job?.status==='completed'&&!applied.current.has(job.id)){applied.current.add(job.id);onPublished();}},[job,onPublished]);
  const parsed=[...new Map(codes.split(/[\n,;]+/).map(c=>c.trim()).filter(Boolean).map(c=>[c.normalize('NFKC').replace(/\s+/g,'').toUpperCase(),c])).values()];
  const vagProducts=codes.split(/\n/).map(line=>line.trim()).filter(Boolean).map(line=>{
