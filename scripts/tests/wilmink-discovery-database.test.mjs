@@ -66,7 +66,7 @@ const supportTable='catalog_wilmink_support_schedule';
 const elringListing='https://www.wilminkengineparts.com/en/brands/elring';
 const elringUrl='https://www.wilminkengineparts.com/en/shaft-seal-crankshaft/wg1194774';
 const elringHtml=readFileSync(new URL('./fixtures/wilmink-elring-product.html',import.meta.url),'utf8');
-const supportCompletionRepair=readFileSync(new URL('../../supabase/migrations/20261204090900_wilmink_support_completion_brands.sql',import.meta.url),'utf8');
+const supportCompletionRepair=readFileSync(new URL('../../supabase/migrations/20261204090945_wilmink_support_completion_brands.sql',import.meta.url),'utf8');
 
 async function setupRecurring({support=false,repair=true}={}){
  const db=await setup();
