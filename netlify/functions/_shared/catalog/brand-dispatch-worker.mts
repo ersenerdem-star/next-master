@@ -23,6 +23,7 @@ const admissions = [
  'admit_catalog_knorr_application',
  'admit_catalog_monroe_image_application',
  'admit_catalog_monroe_fitment_application',
+ 'admit_catalog_gkn_approved_snapshot',
 ] as const;
 
 export async function continueCatalogBrand({

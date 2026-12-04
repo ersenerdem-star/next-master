@@ -2,6 +2,8 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {fetchCatalogProgress,type CatalogProgress} from '../../infrastructure/api/catalogProgressApi';
 import {includesLooseText} from '../../domain/shared/normalize';
 import {Button} from '../../presentation/components/common/Button';
+type ProgressRow=CatalogProgress['rows'][number];
+const isGknSnapshot=(row:ProgressRow)=>row.brand==='GKN'&&row.source==='gkn_manufacturer_snapshot_v1';
 export function CatalogJobProgress({locale,search}:{locale:string;search:string}){
  const tr=locale==='tr',[data,setData]=useState<CatalogProgress|null>(null),[failed,setFailed]=useState(false),[loading,setLoading]=useState(false);
  const [dataSearch,setDataSearch]=useState<string|null>(null);
@@ -24,7 +26,11 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
  const phases:Record<string,string>=tr?{stage:'Kaynak kontrolü',publish:'Kataloğa uygulama',fitment:'Araç uyumluluğu',enrichment:'Veri zenginleştirme',lifecycle:'Ürün yaşam durumu',images:'Görseller',secondary:'Temel alanlar · ikincil kaynak'}:{};
  const engines:Record<string,string>=tr?{brand:'Kaynak kataloğu',zf:'ZF resmî kataloğu',elring:'Elring resmî kataloğu','elring-completion':'Elring veri tamamlama','elring-images':'Elring görselleri','elring-secondary':'Elring ikincil kaynak'}:{brand:'Source catalog',zf:'ZF official catalog',elring:'Elring official catalog','elring-completion':'Elring data completion','elring-images':'Elring images','elring-secondary':'Elring secondary source'};
  const states:Record<string,string>=tr?{running:'Çalışıyor',queued:'Sırada',paused:'Duraklatıldı',pending:'Bekliyor',retrying:'Yeniden deneniyor',completed:'Tamamlandı',reviewed:'Kontrol edildi',failed:'Başarısız',cancelled:'İptal edildi'}:{};
- const purpose=(row:CatalogProgress['rows'][number])=>{
+ const sourceName=(row:ProgressRow)=>isGknSnapshot(row)
+  ? (tr?'Onaylı üretici dosyası':'Approved manufacturer file')
+  : row.source.includes('wilmink')?'Wilmink':row.source.includes('spareto')?'Spareto':row.source;
+ const purpose=(row:ProgressRow)=>{
+  if(isGknSnapshot(row))return tr?'GKN eksik alan tamamlama':'GKN missing-field completion';
   if(tr){
    if(row.kind==='zf')return 'Sachs / ZF kaynak farkı karşılaştırması';
    if(row.kind==='elring')return 'Elring resmî kaynak incelemesi';
@@ -42,7 +48,9 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
   if(row.source.includes('spareto'))return `${row.brand} · Spareto correction check`;
   return `${row.brand} source review`;
  };
- const approval=(row:CatalogProgress['rows'][number])=>{
+ const approval=(row:ProgressRow)=>{
+  if(isGknSnapshot(row)&&row.status==='completed')return tr?'Otomatik kontrol tamamlandı':'Automatic check complete';
+  if(isGknSnapshot(row)&&row.status==='running')return tr?'Boş alanlar kontrol ediliyor':'Checking missing fields';
   if(tr){
    if(row.status==='reviewed')return 'Onay bekliyor';
    if(row.status==='completed')return row.kind==='elring'?'Uygulandı / doğrulandı':'Kontrol tamamlandı';
@@ -58,7 +66,11 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
   if(['queued','running','pending','retrying'].includes(row.status))return 'Review in progress';
   return '—';
  };
- const nextStep=(row:CatalogProgress['rows'][number])=>{
+ const nextStep=(row:ProgressRow)=>{
+  if(isGknSnapshot(row)){
+   if(row.status==='completed')return tr?'Sıradaki planlı kontrol bekleniyor':'Waiting for the next scheduled check';
+   if(['queued','running','pending','retrying'].includes(row.status))return tr?'Onaylı dosyadaki ürünler sırayla işlenecek':'Products in the approved file will be processed in order';
+  }
   if(tr){
    if(row.status==='reviewed')return row.source.includes('wilmink')?'Ürün bazında onayla → uygun alanları kataloğa uygula':'İnceleme paketini aç → doğrulanmış düzeltmeleri uygula';
    if(row.status==='completed')return row.kind==='elring'?'Katalog kaydı güncellendi; yeni inceleme gerekirse yeni paket aç':'İş tamamlandı; kaynak kanıtı saklandı';
@@ -74,7 +86,10 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
   if(['queued','running','pending','retrying'].includes(row.status))return 'A review package will be available after source reading';
   return '—';
  };
- const detailCopy=(row:CatalogProgress['rows'][number])=>{
+ const detailCopy=(row:ProgressRow)=>{
+  if(isGknSnapshot(row))return tr
+   ? {what:'Onaylı GKN dosyasındaki parça kodları katalogla karşılaştırılır.',where:'Doğrulanan bilgiler katalogdaki boş alanlara işlenir.',next:nextStep(row)}
+   : {what:'Part numbers in the approved GKN file are compared with the catalog.',where:'Verified information fills missing fields in the catalog.',next:nextStep(row)};
   if(row.source.includes('wilmink'))return tr
    ? {what:'Wilmink tedarikçi kaynağındaki ürün sayfaları okundu; üretici kodu/EAN ve eksik alan kanıtı paketlendi.',where:'Onaylanan eksik alanlar katalog ürününe uygulanır. Mevcut dolu alanlar ve fiyatlar korunur; çelişkiler uygulanmaz.',next:nextStep(row)}
    : {what:'Wilmink distributor product pages were read; manufacturer article/EAN and missing-field evidence were packaged.',where:'Approved missing fields are applied to the catalog product. Existing populated fields and prices are preserved; conflicts are held.',next:nextStep(row)};
@@ -95,6 +110,6 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
   {data?<p>{tr?'Son başarılı kontrol':'Last successful check'}: <strong>{date(data.checkedAt)}</strong></p>:null}
   {failed?<p role="alert" className="error-text">{tr?'Güncel ilerleme alınamadı. Varsa son başarılı kontrolün verileri gösteriliyor.':'Live progress is unavailable. Any displayed data is from the last successful check.'}</p>:null}
   {data?.truncated?<p role="status">{tr?'Yoğun kuyruk: gösterilen bekleyen iş sayısı kısmi olabilir.':'Busy queue: pending job counts may be partial.'}</p>:null}
-  {rows.length?<div className="catalog-enrichment-table-wrap"><table className="catalog-enrichment-table"><thead><tr>{(tr?['Marka','İşin amacı','Kaynak / motor','Aşama','İş durumu','Onay / uygulama','Sonraki adım','İşlenen / kapsam','Değişiklik','Aktif iş','Son hareket']:['Brand','Purpose','Source / engine','Phase','Job status','Approval / application','Next step','Processed / scope','Changes','Active jobs','Last activity']).map(title=><th key={title}>{title}</th>)}</tr></thead><tbody>{rows.map(row=>{const detail=detailCopy(row);return <tr key={`${row.kind}:${row.id}:${row.phase}`}><td>{row.brand}</td><td>{purpose(row)}<details className="catalog-job-progress__details"><summary>{tr?'Akışı gör':'View flow'}</summary><dl><div><dt>{tr?'Ne yaptı':'What it did'}</dt><dd>{detail.what}</dd></div><div><dt>{tr?'Nereye gider':'Where it goes'}</dt><dd>{detail.where}</dd></div><div><dt>{tr?'Sonraki adım':'Next step'}</dt><dd>{detail.next}</dd></div></dl></details></td><td>{engines[row.kind]||row.kind}{row.source?<small> · {row.source.includes('wilmink')?'Wilmink':row.source.includes('spareto')?'Spareto':row.source}</small>:null}<small className="catalog-job-progress__id">{row.id}</small></td><td>{phases[row.phase]||row.phase}</td><td>{states[row.status]||row.status}{row.activeJobs>0&&row.updatedAt&&Date.now()-Date.parse(row.updatedAt)>15*60*1000?<small>{tr?' · Son hareket 15 dakikadan eski':' · Last activity over 15 minutes ago'}</small>:null}</td><td><strong>{approval(row)}</strong></td><td>{nextStep(row)}</td><td>{number(row.processed)} / {number(row.total)}</td><td>{number(row.changed)}</td><td>{number(row.activeJobs)}</td><td>{date(row.updatedAt)}</td></tr>;})}</tbody></table></div>:current&&data&&!failed&&!loading?<p>{tr?'Bu filtreye uyan, takip edilecek katalog işi yok.':'No catalog jobs to follow up under this filter.'}</p>:null}
+  {rows.length?<div className="catalog-enrichment-table-wrap"><table className="catalog-enrichment-table"><thead><tr>{(tr?['Marka','İşin amacı','Kaynak / motor','Aşama','İş durumu','Onay / uygulama','Sonraki adım','İşlenen / kapsam','Değişiklik','Aktif iş','Son hareket']:['Brand','Purpose','Source / engine','Phase','Job status','Approval / application','Next step','Processed / scope','Changes','Active jobs','Last activity']).map(title=><th key={title}>{title}</th>)}</tr></thead><tbody>{rows.map(row=>{const detail=detailCopy(row);return <tr key={`${row.kind}:${row.id}:${row.phase}`}><td>{row.brand}</td><td>{purpose(row)}<details className="catalog-job-progress__details"><summary>{tr?'Akışı gör':'View flow'}</summary><dl><div><dt>{tr?'Ne yaptı':'What it did'}</dt><dd>{detail.what}</dd></div><div><dt>{tr?'Nereye gider':'Where it goes'}</dt><dd>{detail.where}</dd></div><div><dt>{tr?'Sonraki adım':'Next step'}</dt><dd>{detail.next}</dd></div></dl></details></td><td>{engines[row.kind]||row.kind}{row.source?<small> · {sourceName(row)}</small>:null}<small className="catalog-job-progress__id">{row.id}</small></td><td>{phases[row.phase]||row.phase}</td><td>{states[row.status]||(isGknSnapshot(row)&&row.status==='completed'?'Completed':row.status)}{row.activeJobs>0&&row.updatedAt&&Date.now()-Date.parse(row.updatedAt)>15*60*1000?<small>{tr?' · Son hareket 15 dakikadan eski':' · Last activity over 15 minutes ago'}</small>:null}</td><td><strong>{approval(row)}</strong></td><td>{nextStep(row)}</td><td>{number(row.processed)} / {number(row.total)}</td><td>{number(row.changed)}</td><td>{number(row.activeJobs)}</td><td>{date(row.updatedAt)}</td></tr>;})}</tbody></table></div>:current&&data&&!failed&&!loading?<p>{tr?'Bu filtreye uyan, takip edilecek katalog işi yok.':'No catalog jobs to follow up under this filter.'}</p>:null}
  </section>;
 }

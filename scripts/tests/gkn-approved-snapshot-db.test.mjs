@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+const db=new PGlite();
+const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const [org,actor,brand,supplier,release,publication,snapshot,wrongScope]=[1,2,3,4,5,6,7,8].map(id);
+const rpc=async(name,args=[]) => (await db.query('select '+name+'('+args.map((_,i)=>'$'+(i+1)).join(',')+') as r',args)).rows[0].r;
+const gtin=n=>{ const body='4019064'+String(n).padStart(5,'0');return body+(10-[...body].reduce((sum,d,i)=>sum+Number(d)*(i%2?3:1),0)%10)%10;};
+try {
+await db.exec(`create role anon;create role authenticated;create role service_role;
+create schema auth;
+create function auth.role()returns text language sql as $$select current_setting('request.jwt.claim.role',true)$$;
+create function current_profile_org_id()returns uuid language sql as $$select '${org}'::uuid$$;
+create function current_profile_role()returns text language sql as $$select 'superadmin'$$;
+create function normalize_part_code(text)returns text language sql immutable as $$select upper(regexp_replace($1,'[^a-zA-Z0-9]','','g'))$$;
+create function normalize_catalog_product_code(text)returns text language sql immutable as $$select upper(regexp_replace($1,'[[:space:]]','','g'))$$;
+create table organizations(id uuid primary key);
+create table profiles(id uuid primary key,organization_id uuid,role text,is_active boolean);
+create table brands(id uuid primary key,organization_id uuid,name text);
+create table suppliers(id uuid primary key,organization_id uuid,price_usage_enabled boolean);
+create function supplier_price_usage_enabled(o uuid,s uuid)returns boolean language sql stable as $$select exists(select 1 from public.suppliers where id=s and organization_id=o and price_usage_enabled)$$;
+create table catalog_external_sources(organization_id uuid,source_key text,is_active boolean,license_posture text,credential_boundary text,rate_limit_posture text,metadata jsonb);
+create table catalog_products(id uuid primary key default gen_random_uuid(),organization_id uuid,brand_id uuid,product_code text,normalized_code text generated always as(normalize_part_code(product_code))stored,description text,ean text,normalized_ean text generated always as(normalize_part_code(coalesce(ean,'')))stored,origin text,hs_code text,oem_no text,updated_at timestamptz default now(), unique(organization_id,brand_id,normalized_code));
+create table supplier_price_publications(id uuid primary key,release_id uuid,organization_id uuid,supplier_id uuid,brand_id uuid,status text);
+create table supplier_current_price_pointers(organization_id uuid,supplier_id uuid,brand_id uuid,publication_id uuid,release_id uuid);
+create table supplier_price_release_rows(release_id uuid, product_code text, normalized_code text, buy_price numeric,currency text,row_status text,valid_from date,valid_to date);
+create table sales_order_guard(value int);
+insert into sales_order_guard values(10);
+insert into organizations values('${org}'),('${wrongScope}');
+insert into profiles values('${actor}','${org}','superadmin',true);
+insert into brands values('${brand}','${org}','GKN');
+insert into suppliers values('${supplier}','${org}',true);
+insert into supplier_price_publications values('${publication}','${release}','${org}','${supplier}','${brand}','published');
+insert into supplier_current_price_pointers values('${org}','${supplier}','${brand}','${publication}','${release}');
+insert into catalog_external_sources values('${org}','gkn_manufacturer_snapshot_v1',true,'internal_review_required','none','bounded','{"brand_engine_read_allowed":true,"brand_engine_enrichment_allowed":true,"allowed_brands":["GKN"],"approval_actor":"owner","publication_approval_reference":"explicit"}');`);
+for(const fn of ['20261019225343_catalog_brand_engine.sql','20261019230301_catalog_brand_retry_checkpoints.sql','20261204125743_gkn_approved_snapshot_engine.sql']) await db.exec(readFileSync(new URL('../../supabase/migrations/'+fn,import.meta.url),'utf8'));
+await db.exec("set request.jwt.claim.role='service_role'");
+const codes=['U 100/L','U 110/L',...Array.from({length:25},(_,i)=>'A'+(50000+i))];
+await db.query('insert into catalog_gkn_internal.snapshot_versions(organization_id,id,approved_by,source_name,source_sha256,expected_facts) values($1,$2,$3,$4,$5,$6)',[org,snapshot,actor,'fixture.xlsx','a'.repeat(64),codes.length]);
+for(let i=0;i<codes.length;i++){
+ const code=codes[i], g=gtin(i);
+ await db.query('insert into catalog_products(organization_id,brand_id,product_code,description,ean) values($1,$2,$3,$4,$5)',[org,brand,code,code==='A50000'?'Preserved original':null,code==='A50001'?gtin(1000):code==='A50003'?'0'+g:null]);
+ const offerKey=code==='U 110/L'?'U110L':code.replaceAll(' ','');
+ await db.query("insert into supplier_price_release_rows values($1,$2,$3,100,'EUR','accepted',current_date,null)",[release,code,offerKey]);
+ if(code==='A50004') {
+  await db.query("insert into catalog_gkn_internal.snapshot_facts(organization_id,snapshot_id,product_code,source_product_code,evidence) values($1,$2,$3,$4,$5)",[org,snapshot,code,'GKN'+code,JSON.stringify({held_fields:['origin','hs_code'],hold_reason:'two manufacturer snapshots conflict'})]);
+  continue;
+ }
+ await db.query("insert into catalog_gkn_internal.snapshot_facts(organization_id,snapshot_id,product_code,source_product_code,description,ean,origin,hs_code,oem_no) values($1,$2,$3,$4,$5,$6,'DE','87085035','001')",[org,snapshot,code,'GKN'+code,'New description',g]);
+}
+await db.query('insert into catalog_products(organization_id,brand_id,product_code,ean) values($1,$2,$3,$4)',[org,brand,'A59999','0'+gtin(4)]);
+assert.equal(await rpc('catalog_gkn_internal.valid_gtin',['0000000000000']),false);
+await db.query('insert into catalog_gkn_snapshot_schedule(organization_id,brand_id,supplier_id,snapshot_id,created_by,enabled) values($1,$2,$3,$4,$5,true)',[org,brand,supplier,snapshot,actor]);
+assert.equal(await rpc('public.admit_catalog_gkn_approved_snapshot'),null,'unsealed cannot run');
+await rpc('public.seal_catalog_gkn_approved_snapshot',[org,snapshot]);
+await assert.rejects(db.query("insert into catalog_gkn_internal.snapshot_facts(organization_id,snapshot_id,product_code,source_product_code,description) values($1,$2,'X99999','GKNX99999','held')",[org,snapshot]),/GKN_SNAPSHOT_FACTS_IMMUTABLE/);
+const j=await rpc('public.admit_catalog_gkn_approved_snapshot');
+assert(j);
+assert.equal(await rpc('public.admit_catalog_gkn_approved_snapshot'),null,'second admission is blocked');
+const claimed=await rpc('public.claim_catalog_brand_job',[org,j]);
+assert.equal(claimed.total_items,26);
+await assert.rejects(rpc('public.run_catalog_gkn_approved_snapshot_batch',[org,j,wrongScope]),/GKN_LEASE_INVALID/);
+const priceHash=async()=> (await db.query("select md5(jsonb_agg(to_jsonb(r) order by product_code)::text) hash from supplier_price_release_rows r")).rows[0].hash;
+const originalPriceHash=await priceHash();
+let r=await rpc('public.run_catalog_gkn_approved_snapshot_batch',[org,j,claimed.lease_token]);
+assert.deepEqual({status:r.status,processed:r.processed,changed:r.changed,held:r.held},{status:'running',processed:20,changed:17,held:3});
+r=await rpc('public.run_catalog_gkn_approved_snapshot_batch',[org,j,claimed.lease_token]);
+assert.deepEqual({status:r.status,processed:r.processed,changed:r.changed,held:r.held},{status:'completed',processed:6,changed:6,held:0});
+assert.equal((await db.query("select description from catalog_products where product_code='A50000'")).rows[0].description,'Preserved original');
+assert.equal((await db.query("select description from catalog_products where product_code='A50001'")).rows[0].description,null);
+assert.equal((await db.query("select description from catalog_products where product_code='U 110/L'")).rows[0].description,null);
+assert.equal((await db.query("select description from catalog_products where product_code='U 100/L'")).rows[0].description,'New description');
+assert.equal(await priceHash(),originalPriceHash);
+assert.equal(await rpc('public.admit_catalog_gkn_approved_snapshot'),null,'no fake queue after terminal cursor');
+
+assert.equal((await db.query("select count(*)::int count from catalog_brand_item_applications where result->>'status'='held'")).rows[0].count,3);
+assert.equal((await db.query("select result->>'reason' reason from catalog_brand_item_applications where result->>'code'='A50002'")).rows[0].reason,'GTIN_IDENTITY_CONFLICT');
+assert.equal((await db.query("select result->>'reason' reason from catalog_brand_item_applications where result->>'code'='A50004'")).rows[0].reason,'SOURCE_FACT_REVIEW_REQUIRED');
+assert.equal((await db.query("select ean from catalog_products where product_code='A50003'")).rows[0].ean,'0'+gtin(5));
+assert.equal(await rpc('public.admit_catalog_gkn_approved_snapshot'),null,'no immediate held retry');
+const newerRelease=id(9),newPub=id(10);
+await db.query("insert into supplier_price_publications values($1,$2,$3,$4,$5,'published')",[newPub,newerRelease,org,supplier,brand]);
+await db.query("insert into supplier_price_release_rows select $1,product_code,normalized_code,buy_price,currency,row_status,valid_from,valid_to from supplier_price_release_rows where release_id=$2",[newerRelease,release]);
+await db.query("update supplier_current_price_pointers set publication_id=$1,release_id=$2",[newPub,newerRelease]);
+const freshId=await rpc('public.admit_catalog_gkn_approved_snapshot');
+assert(freshId,'new released publication should wake future weekly schedule');
+const freshJob=await rpc('public.claim_catalog_brand_job',[org,freshId]);
+await db.query("update supplier_current_price_pointers set publication_id=$1,release_id=$2",[publication,release]);
+const abandoned=await rpc('public.run_catalog_gkn_approved_snapshot_batch',[org,freshId,freshJob.lease_token]);
+assert.equal(abandoned.error,'GKN_SNAPSHOT_SCOPE_CHANGED');
+assert.equal(abandoned.changed,0);
+
+console.log('GKN DB fixture passed: sealed opt-in, stage gates, dual identity, price untouched, checkpoint resume, EAN hold, no false queued work');
+} catch(error) {console.error(error.message,error.detail,error.where);process.exitCode=1} finally {await db.close();}

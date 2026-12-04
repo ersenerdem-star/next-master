@@ -23,6 +23,19 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
  if(job.manifest.adapter===MONROE_DISCOVERY_ADAPTER)return runClaimedMonroeDiscovery({db,organizationId,job});
  if(job.manifest.adapter===KNORR_DISCOVERY_ADAPTER)return runClaimedKnorrDiscovery({db,organizationId,job});
  if(job.manifest.adapter===SPARETO_CORRECTION_ADAPTER)return runClaimedSparetoCorrection({db,organizationId,job});
+ if(job.manifest.adapter==='gkn-approved-snapshot.v1'){
+  const scope={
+   input_org:organizationId,input_job:job.id,input_token:job.lease_token,
+  };
+  let result;
+  do{
+   result=await rpc('run_catalog_gkn_approved_snapshot_batch',scope);
+   if(result?.status==='running'&&!Number.isSafeInteger(result.nextIndex))throw Error('GKN_SNAPSHOT_CHECKPOINT_INVALID');
+   if(result?.status==='running'&&result.nextIndex<=job.next_index)throw Error('GKN_SNAPSHOT_CHECKPOINT_NOT_ADVANCING');
+   job.next_index=result?.nextIndex??job.next_index;
+  }while(result?.status==='running');
+  return result;
+ }
  if([WILMINK_SCAN,WILMINK_SUPPORT_SCAN].includes(job.manifest.adapter))return runWilminkDiscovery({db,organizationId,job});
  const started=Date.now(),scope={input_org:organizationId,input_job:jobId,input_token:job.lease_token};
  const def=brandEngineForSource(job.manifest.brand,job.manifest.source_key);let provider=providerFactory(job.manifest.brand);
