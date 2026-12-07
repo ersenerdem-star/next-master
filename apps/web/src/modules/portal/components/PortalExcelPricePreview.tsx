@@ -6,6 +6,7 @@ import { parseOrderImportFile } from "../../../shared/orderImport";
 import type { PortalCredentials } from "../../../types/portalSession";
 import { priceExcelPreview } from "../portalExcelPricePreview";
 import { useExcelBrandResolution } from "./useExcelBrandResolution";
+import { PortalExcelUploadLimit } from "./PortalExcelUploadLimit";
 
 type Props = { inviteId: string; customerId: string; credentials: PortalCredentials; currency: string; fallbackBrand: string; online: boolean };
 
@@ -60,7 +61,10 @@ export function PortalExcelPricePreview({ inviteId, customerId, credentials, cur
     <input ref={input} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm" onChange={(event) => { const file = event.target.files?.[0]; if (file) void inspect(file); }} />
     <div className="portal-excel-price-preview__heading">
       <div><strong>{tr ? "Excel ile fiyat sorgula" : "Check prices with Excel"}</strong><p>{tr ? "Dosyadaki ürünleri ve size özel fiyatları önizleyin. Sipariş oluşturulmaz veya değiştirilmez." : "Preview products and your prices. No order is created or changed."}</p></div>
-      <Button type="button" variant="secondary" disabled={loading} onClick={() => input.current?.click()}>{tr ? "Dosya seç ve fiyatları sorgula" : "Choose file and check prices"}</Button>
+      <div className="portal-excel-upload-control">
+        <Button type="button" variant="secondary" disabled={loading} onClick={() => input.current?.click()} aria-describedby="portal-preview-excel-limit">{tr ? "Dosya seç ve fiyatları sorgula" : "Choose file and check prices"}</Button>
+        <PortalExcelUploadLimit id="portal-preview-excel-limit" />
+      </div>
     </div>
     {loading ? <p role="status">{progress}</p> : null}
     {error ? <p role="alert">{tr ? "Fiyat sorgusu tamamlanamadı: " : "Price lookup failed: "}{error}</p> : null}

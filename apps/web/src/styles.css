@@ -8653,14 +8653,26 @@ textarea {
   white-space: nowrap;
 }
 
-.portal-search-result-view__import-limit-note {
-  border-color: #f4c27a;
+.portal-excel-upload-limit {
+  max-inline-size: 40ch;
+  padding: 6px 9px;
+  border: 1px solid #f4c27a;
+  border-radius: 8px;
   background: #fffaf0;
+  color: #7c4a03;
+  font-size: .8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: normal;
 }
 
-.portal-search-result-view__import-limit-note span,
-.portal-search-result-view__import-limit-note strong {
-  color: #7c4a03;
+.portal-order-import-actions { flex-wrap: wrap; }
+.portal-excel-upload-control, .portal-search-tools__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .portal-search-result-view__order-limit-warning {

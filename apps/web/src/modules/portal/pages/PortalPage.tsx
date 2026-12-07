@@ -66,6 +66,7 @@ import type { ProductMediaItem } from "../../../presentation/components/common/P
 import { parseOrderImportFile } from "../../../shared/orderImport";
 import { CustomerDeskHome } from "../components/CustomerDeskHome";
 import { PortalExcelPricePreview } from "../components/PortalExcelPricePreview";
+import { PortalExcelUploadLimit } from "../components/PortalExcelUploadLimit";
 import { useExcelBrandResolution } from "../components/useExcelBrandResolution";
 import { PortalSearchResults } from "../components/PortalSearchResults";
 import { isPortalSnapshotForEmail } from "../portalSessionIdentity";
@@ -3899,7 +3900,7 @@ export function PortalPage() {
               title={activeSnapshot.invite.party_type === "customer" ? "Order History" : "Purchase Orders"}
               actions={
                 activeSnapshot.invite.party_type === "customer" ? (
-                  <div className="inline-actions">
+                  <div className="inline-actions portal-order-import-actions">
                     <input
                       ref={portalDocumentsImportRef}
                       type="file"
@@ -3910,8 +3911,9 @@ export function PortalPage() {
                         if (file) void handleImportPortalOrderFile(file, portalDocumentsImportRef);
                       }}
                     />
-                    <Button type="button" variant="secondary" onClick={() => portalDocumentsImportRef.current?.click()}>
+                    <Button type="button" variant="secondary" onClick={() => portalDocumentsImportRef.current?.click()} aria-describedby="portal-history-excel-limit">
                       <InterfaceText text={"Import Excel"}/></Button>
+                    <PortalExcelUploadLimit id="portal-history-excel-limit" />
                     <Button type="button" variant="secondary" onClick={downloadQuoteTemplate}>
                       <InterfaceText text={"Template"}/></Button>
                   </div>
@@ -4006,8 +4008,9 @@ export function PortalPage() {
                       if (file) void handleImportPortalOrderFile(file);
                     }}
                   />
-                  <Button type="button" variant="secondary" onClick={() => portalImportRef.current?.click()}>
+                  <Button type="button" variant="secondary" onClick={() => portalImportRef.current?.click()} aria-describedby="portal-builder-excel-limit">
                     <InterfaceText text={"Import Excel"}/></Button>
+                  <PortalExcelUploadLimit id="portal-builder-excel-limit" />
                   <Button type="button" variant="secondary" onClick={downloadQuoteTemplate}>
                     <InterfaceText text={"Template"}/></Button>
                   <Button type="button" variant="secondary" disabled={!portalDraftLines.length} onClick={handleExportPortalBasket}>

@@ -5,6 +5,7 @@ import type { PortalSnapshot } from "../../../types/portalSession";
 import { Button } from "../../../presentation/components/common/Button";
 import { BrandPill } from "../../../presentation/components/common/BrandPill";
 import { ProductVisual } from "../../../presentation/components/common/ProductVisual";
+import { PortalExcelUploadLimit } from "./PortalExcelUploadLimit";
 import { VehicleBadges } from "../../../presentation/components/common/VehicleBadges";
 import type { PortalCatalogSearchItem, PortalPreparedLine, PortalSearchField } from "../../../infrastructure/api/portalOrderApi";
 
@@ -183,25 +184,28 @@ export function PortalSearchResults({
           <button type="button" className="portal-search-result-view__clear" onClick={onClear} aria-label={ui("Clear search")}>×</button>
           <button type="submit" className="portal-search-result-view__submit" disabled={searching}>{searching ? "…" : ui("Search")}</button>
         </form>
-        <details className="portal-search-tools"><summary>{locale === "tr" ? "Excel ile toplu sipariş" : "Bulk order with Excel"}</summary><div className="portal-search-result-view__actions" aria-label={ui("Import and export tools")}>
-          <div className="portal-search-result-view__action-group">
-            <span className="portal-search-result-view__action-label"><InterfaceText text={"Sales order tools"}/></span>
-            <Button type="button" variant="secondary" onClick={onImport}>
-              <InterfaceText text={"Import Excel"}/></Button>
-            <Button type="button" variant="secondary" onClick={onTemplate}>
-              <InterfaceText text={"Template"}/></Button>
-            <Button type="button" variant="secondary" onClick={onExport} disabled={exportDisabled}>
-              <InterfaceText text={"Export sales order"}/></Button>
+        <details className="portal-search-tools">
+          <summary>
+            <span className="portal-search-tools__heading">
+              <span>{locale === "tr" ? "Excel ile toplu sipariş" : "Bulk order with Excel"}</span>
+              <PortalExcelUploadLimit id="portal-results-excel-limit" />
+            </span>
+          </summary>
+          <div className="portal-search-result-view__actions" aria-label={ui("Import and export tools")}>
+            <div className="portal-search-result-view__action-group">
+              <span className="portal-search-result-view__action-label"><InterfaceText text={"Sales order tools"}/></span>
+              <Button type="button" variant="secondary" onClick={onImport} aria-describedby="portal-results-excel-limit">
+                <InterfaceText text={"Import Excel"}/></Button>
+              <Button type="button" variant="secondary" onClick={onTemplate}>
+                <InterfaceText text={"Template"}/></Button>
+              <Button type="button" variant="secondary" onClick={onExport} disabled={exportDisabled}>
+                <InterfaceText text={"Export sales order"}/></Button>
+            </div>
+            <div className="portal-search-result-view__action-status" aria-live="polite">
+              <strong>{locale === "tr" ? `${basketCount.toLocaleString("tr-TR")} sipariş satırı` : `${basketCount.toLocaleString("en-US")} order lines`}</strong>
+              <span>{orderStatus || ui("Import a file or add a search result to build a sales order.")}</span>
+            </div>
           </div>
-          <div className="portal-search-result-view__action-status" aria-live="polite">
-            <strong>{locale === "tr" ? `${basketCount.toLocaleString("tr-TR")} sipariş satırı` : `${basketCount.toLocaleString("en-US")} order lines`}</strong>
-            <span>{orderStatus || ui("Import a file or add a search result to build a sales order.")}</span>
-          </div>
-        </div>
-        <div className="portal-inline-note portal-inline-note--soft portal-inline-note--compact portal-search-result-view__import-limit-note" role="note">
-          <span><InterfaceText text={"Price lookup limit"}/></span>
-          <strong><InterfaceText text={"Price lookups run in batches of up to 200 rows. Larger files are split automatically; save or send each sales order with 200 lines or fewer."}/></strong>
-        </div>
         </details>
         {basketCount > 200 ? (
           <div className="portal-search-result-view__order-limit-warning" role="alert">
