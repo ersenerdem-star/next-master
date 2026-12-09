@@ -1,0 +1,137 @@
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { readSupplierPriceWorksheets } from './streaming-xlsx.mjs';
+
+function euroCents(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const parts = String(value).trim().match(/^(\d+)(?:[.,](\d+))?(?:e([+-]?\d+))?$/i);
+  if (!parts) throw Error('ROMANY_INVALID_PRICE');
+  const [, whole, fraction = '', exponent = '0'] = parts;
+  const shift = 2 + Number(exponent) - fraction.length;
+  if (!Number.isSafeInteger(shift) || Math.abs(shift) > 400) throw Error('ROMANY_INVALID_PRICE');
+  const digits = BigInt(whole + fraction);
+  const place = 10n ** BigInt(Math.abs(shift));
+  const cents = shift >= 0 ? digits * place : (digits + place / 2n) / place;
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw Error('ROMANY_PRICE_OUT_OF_RANGE');
+  return Number(cents);
+}
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+async function writeCsv(file, header, rows) {
+  const output = createWriteStream(file, { flags: 'wx', mode: 0o600 });
+  const finished = once(output, 'finish');
+  try {
+    output.write(`${header.join(',')}\n`);
+    for (const row of rows) {
+      if (!output.write(`${Object.values(row).map(csvCell).join(',')}\n`)) await once(output, 'drain');
+    }
+    output.end();
+    await finished;
+  } catch (error) {
+    output.destroy(error);
+    await finished.catch(() => {});
+    throw error;
+  }
+}
+
+export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDirectory, retainInspectionDatabase = true }) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(brand ?? '')) throw Error('ROMANY_INVALID_BRAND');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(sourceDate ?? '') ||
+      Number.isNaN(Date.parse(sourceDate)) || new Date(sourceDate).toISOString().slice(0, 10) !== sourceDate) {
+    throw Error('ROMANY_INVALID_SOURCE_DATE');
+  }
+  await mkdir(outputDirectory, { mode: 0o700 });
+  const scratch = retainInspectionDatabase ? null : await mkdtemp(join(tmpdir(), 'romany-prepare-'));
+  let db;
+  try {
+    db = new DatabaseSync(join(scratch ?? outputDirectory, 'source.sqlite'));
+    db.exec(`create table observations (
+      code text not null, product_code text not null, cents integer, sheet text not null,
+      source_row integer not null, excluded_reason text); begin`);
+    const insert = db.prepare('insert into observations values (?,?,?,?,?,?)');
+    const worksheets = [];
+    for await (const worksheet of readSupplierPriceWorksheets(input)) {
+      const result = { name: worksheet.name, rows: 0, excluded: 0 };
+      worksheets.push(result);
+      let columns;
+      for await (const row of worksheet) {
+        const values = row.values.slice(1);
+        if (values.every(value => value == null || String(value).trim() === '')) continue;
+        if (!columns) {
+          const headers = values.map(value => String(value ?? '').trim().toUpperCase()).map(value => value === 'COD' ? 'CODE' : value);
+          if (headers.filter(value => value === 'CODE').length !== 1 ||
+              headers.filter(value => value === 'PRICE_EUR').length !== 1 ||
+              headers.filter(Boolean).length !== 2) throw Error(`ROMANY_UNRECOGNIZED_HEADER:${worksheet.name}`);
+          columns = { code: headers.indexOf('CODE'), price: headers.indexOf('PRICE_EUR') };
+          continue;
+        }
+        if (values.some((value, index) => index !== columns.code && index !== columns.price &&
+          value != null && String(value).trim() !== '')) {
+          throw Error(`ROMANY_UNMAPPED_COLUMN:${worksheet.name}:${row.number}`);
+        }
+        const rawCode = values[columns.code];
+        if (typeof rawCode !== 'string' && !Number.isSafeInteger(rawCode)) {
+          throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
+        }
+        const productCode = String(rawCode).trim();
+        const code = productCode.replace(/\s+/g, '').toUpperCase();
+        if (!/[A-Z0-9]/.test(code) || /^[=+@-]/.test(code)) throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
+        let cents;
+        try {
+          cents = euroCents(values[columns.price]);
+        } catch (error) {
+          throw Error(`${error.message}:${worksheet.name}:${row.number}`);
+        }
+        const excluded = cents === null ? 'missing_price' : cents === 0 ? 'zero_price' : null;
+        result.rows += 1;
+        result.excluded += Number(excluded !== null);
+        insert.run(code, productCode, excluded ? null : cents, worksheet.name, row.number, excluded);
+      }
+    }
+    if (!worksheets.some(sheet => sheet.rows > 0)) throw Error('ROMANY_EMPTY_WORKBOOK');
+    db.exec(`commit; create index observations_code on observations(code);
+      create table grouped as select code, count(*) occurrences, count(cents) priced_rows,
+        count(distinct cents) price_count, min(cents) cents
+      from observations group by code;
+      create unique index grouped_code on grouped(code);`);
+    const counts = db.prepare(`select count(*) codes, coalesce(sum(occurrences),0) sourceRows,
+      coalesce(sum(occurrences-priced_rows),0) excludedRows,
+      count(*) filter(where occurrences>1) duplicateCodes,
+      count(*) filter(where price_count>1) conflictingCodes,
+      count(*) filter(where price_count=1) candidateRows,
+      count(*) filter(where price_count=0) excludedCodes from grouped`).get();
+    await writeCsv(join(outputDirectory, 'duplicates.csv'), ['Code','Price_EUR','Sheet','Row','Diagnosis'], db.prepare(`
+      select o.product_code, case when o.cents is null then '' else printf('%d.%02d',o.cents/100,o.cents%100) end,
+        o.sheet,o.source_row,case when g.price_count>1 then 'conflicting_prices' else 'repeat' end
+      from observations o join grouped g using(code) where g.occurrences>1 order by o.code,o.rowid`).iterate());
+    await writeCsv(join(outputDirectory, 'excluded.csv'), ['Code','Sheet','Row','Diagnosis'], db.prepare(`
+      select product_code,sheet,source_row,excluded_reason from observations where excluded_reason is not null order by rowid`).iterate());
+    // The verified intake binds the brand and source date once on the upload
+    // session. Keeping them in the receipt also keeps large candidates compact.
+    await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR'], db.prepare(`
+      select (select o.product_code from observations o where o.code=g.code and o.cents is not null order by o.rowid limit 1),
+        printf('%d.%02d',g.cents/100,g.cents%100) as price
+      from grouped g where price_count=1 order by code`).iterate());
+    const requiresReview = counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
+    return { brand, sourceDate, worksheets, ...counts, requiresReview };
+  } finally {
+    db?.close();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [input, brand, sourceDate, outputDirectory] = process.argv.slice(2);
+  prepareRomanyWorkbook(input, { brand, sourceDate, outputDirectory })
+    .then(result => console.log(JSON.stringify(result)))
+    .catch(error => { console.error(error.message); process.exitCode = 1; });
+}

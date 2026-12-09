@@ -13,6 +13,7 @@
     "reverse:production:operator": "node src/production-publication-operator.mjs --reverse-reviewed",
     "recover:staging:operator": "node src/worker.mjs --operator-recover",
     "worker:verify:staging": "node src/upload-verification-worker.mjs",
+    "source:romany": "node src/romany-webdav.mjs",
     "canary:staging": "node src/staging-canary.mjs",
     "canary:staging:file": "node src/full-staging-canary.mjs",
     "canary:staging:vag:persist": "node src/vag-persistence-canary.mjs",

@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { DBOS, DBOSClient } from "@dbos-inc/dbos-sdk";
 import { fetchReleaseMetadata, scanSupplierPriceStorageBatch } from "./storage-scan.mjs";
 import { scanPreparedSupplierPriceBatch } from "./prepared-partitions.mjs";
@@ -288,7 +290,7 @@ async function main() {
       maxConcurrentQueueDispatches:1,logLevel:'error',logger:serviceLogger()} : {}),
   });
   let launched = false;
-  let service,closeHealth,stop,shutdownDeadline;
+  let service,closeHealth,stop,shutdownDeadline,romanyWatcher;
   try {
     requireRecoveryTestHook({ enabled: process.env.SUPPLIER_PRICE_RECOVERY_TEST_PAUSE_AFTER_STAGE === "1",
       releaseId, supabaseUrl: SUPABASE_URL, canSend: typeof process.send === "function" });
@@ -346,8 +348,23 @@ async function main() {
           return {busy:busy.length>0,failed:unresolvedFailed.length>0};
         }});
       closeHealth=await startServiceHealth({service,port:config.port});
+      if (process.env.ROMANY_SOURCE_ENABLED === '1') {
+        const sourceEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('ROMANY_')));
+        if (process.env.ROMANY_STAGING_REVIEW_ENABLED === '1' && config.environment === 'staging') {
+          sourceEnv.SUPABASE_URL = SUPABASE_URL;
+          sourceEnv.SUPABASE_SERVICE_ROLE_KEY = SERVICE_ROLE_KEY;
+        }
+        romanyWatcher = spawn(process.execPath, [fileURLToPath(new URL('./romany-webdav.mjs', import.meta.url)), '--watch'], {
+          env: sourceEnv, stdio: ['ignore', 'inherit', 'inherit'],
+        });
+        romanyWatcher.on('error', () => console.error(JSON.stringify({ stage: 'romany-download', status: 'startup_failed' })));
+        romanyWatcher.on('exit', (code, signal) => {
+          if (code !== 0 && !signal) console.error(JSON.stringify({ stage: 'romany-download', status: 'stopped' }));
+        });
+      }
       stop=()=>{
         service.stop();
+        romanyWatcher?.kill();
         // Stop intake immediately; allow bounded completion. If source I/O or
         // shutdown stalls, exit non-successfully and preserve SQL leases/history
         // for the SAME executor/database to recover. Never reset/re-upload.
@@ -420,6 +437,7 @@ async function main() {
   } finally {
     if(stop){process.off('SIGINT',stop);process.off('SIGTERM',stop);}
     service?.stop();
+    if (romanyWatcher && !romanyWatcher.killed) romanyWatcher.kill();
     if (launched) await DBOS.shutdown({ deregister: !serviceMode, workflowCompletionTimeoutMS: config?.shutdownMs||5000 });
     if(closeHealth)await closeHealth();
     clearTimeout(shutdownDeadline);

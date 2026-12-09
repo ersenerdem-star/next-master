@@ -69,73 +69,73 @@ async function reorderArchive(inputPath, outputPath) {
   await finished;
 }
 
-/**
- * Stream normalized supplier-price rows from the first non-empty worksheet.
- * The workbook reader disposes rows as they are consumed; no workbook-wide
- * object model is retained in memory.
- */
-export async function* parseNormalizedSupplierPriceRowsFromXlsx(input, options = {}) {
+export async function* readSupplierPriceWorksheets(input, { commercialFields = false } = {}) {
   let inputPath = typeof input === "string" ? input : null;
   let tempDir = null;
-  if (!inputPath) {
-    tempDir = await mkdtemp(join(tmpdir(), "supplier-price-xlsx-"));
-    inputPath = join(tempDir, "source.xlsx");
-    const readable = input instanceof Uint8Array ? Readable.from([input]) : input;
-    await pipeline(readable, createWriteStream(inputPath));
-  }
-  if (await needsArchiveReorder(inputPath)) {
-    if (!tempDir) tempDir = await mkdtemp(join(tmpdir(), "supplier-price-xlsx-"));
-    const reorderedPath = join(tempDir, "reordered.xlsx");
-    await reorderArchive(inputPath, reorderedPath);
-    inputPath = reorderedPath;
-  }
-  const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(inputPath, {
-    // ExcelJS 4.4 requires workbook entry events while resolving worksheet
-    // metadata; callers do not receive them because we iterate worksheets.
-    entries: "emit",
-    sharedStrings: "cache",
-    worksheets: "emit",
-    ...(options.commercialFields ? { styles: "cache" } : {}),
-  });
-  // Some valid XLSX producers (including ExcelJS itself) place worksheet XML
-  // entries before xl/workbook.xml in the ZIP stream. ExcelJS 4.4 then tries
-  // to read `this.model.sheets` before the workbook metadata has arrived. A
-  // temporary model lets the reader create a worksheet reader; ExcelJS will
-  // replace it with the real model when workbook.xml is parsed.
-  if (!workbookReader.model) workbookReader.model = { sheets: [] };
-  let selectedWorksheet = false;
   try {
-    for await (const worksheetReader of workbookReader) {
-    const worksheetName = String(worksheetReader.name || "");
-      if (options.worksheetName && worksheetName !== options.worksheetName) continue;
-      if (selectedWorksheet) break;
-      selectedWorksheet = true;
-      let headers = null;
-      let inferredCurrency = null;
-      let sourceRowNumber = 0;
-      for await (const row of worksheetReader) {
-        const values = row.values?.slice(1) || [];
-        if (isBlank(values)) continue;
-        if (!headers) {
-          const rawHeaders = values.map(cellText);
-          inferredCurrency = inferCurrencyFromHeaders(rawHeaders);
-          headers = rawHeaders.map(canonicalizeHeader);
-          requireSupplierPriceHeaders(headers,'XLSX');
-          continue;
-        }
-        sourceRowNumber += 1;
-        const record = Object.fromEntries(headers.map((name, index) => [name, cellText(values[index] ?? "")]));
-        if (inferredCurrency && !String(record.currency || "").trim()) record.currency = inferredCurrency;
-        const rawBuyPrice = values[headers.indexOf("buy_price")];
-        const buyPriceIsNumeric = typeof rawBuyPrice === "number"
-          || (rawBuyPrice && typeof rawBuyPrice === "object" && typeof rawBuyPrice.result === "number");
-        yield normalizeSupplierPriceRow({ sourceRowNumber, row: record, buyPriceIsNumeric }, options);
-        if (options.maxRows && sourceRowNumber >= options.maxRows) return;
-      }
-      if (!headers) throw new Error("XLSX_MISSING_HEADER");
+    if (!inputPath) {
+      tempDir = await mkdtemp(join(tmpdir(), "supplier-price-xlsx-"));
+      inputPath = join(tempDir, "source.xlsx");
+      const readable = input instanceof Uint8Array ? Readable.from([input]) : input;
+      await pipeline(readable, createWriteStream(inputPath));
     }
-    if (!selectedWorksheet) throw new Error("XLSX_MISSING_WORKSHEET");
+    if (await needsArchiveReorder(inputPath)) {
+      if (!tempDir) tempDir = await mkdtemp(join(tmpdir(), "supplier-price-xlsx-"));
+      const reorderedPath = join(tempDir, "reordered.xlsx");
+      await reorderArchive(inputPath, reorderedPath);
+      inputPath = reorderedPath;
+    }
+    const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(inputPath, {
+      // ExcelJS 4.4 requires workbook entry events while resolving worksheet
+      // metadata; callers do not receive them because we iterate worksheets.
+      entries: "emit",
+      sharedStrings: "cache",
+      worksheets: "emit",
+      ...(commercialFields ? { styles: "cache" } : {}),
+    });
+    // Some valid XLSX producers (including ExcelJS itself) place worksheet XML
+    // entries before xl/workbook.xml in the ZIP stream. ExcelJS 4.4 then tries
+    // to read `this.model.sheets` before the workbook metadata has arrived. A
+    // temporary model lets the reader create a worksheet reader; ExcelJS will
+    // replace it with the real model when workbook.xml is parsed.
+    if (!workbookReader.model) workbookReader.model = { sheets: [] };
+    yield* workbookReader;
   } finally {
     if (tempDir) await rm(tempDir, { recursive: true, force: true });
   }
+}
+
+/** Stream normalized supplier-price rows from the selected worksheet. */
+export async function* parseNormalizedSupplierPriceRowsFromXlsx(input, options = {}) {
+  let selectedWorksheet = false;
+  for await (const worksheetReader of readSupplierPriceWorksheets(input, options)) {
+    const worksheetName = String(worksheetReader.name || "");
+    if (options.worksheetName && worksheetName !== options.worksheetName) continue;
+    if (selectedWorksheet) break;
+    selectedWorksheet = true;
+    let headers = null;
+    let inferredCurrency = null;
+    let sourceRowNumber = 0;
+    for await (const row of worksheetReader) {
+      const values = row.values?.slice(1) || [];
+      if (isBlank(values)) continue;
+      if (!headers) {
+        const rawHeaders = values.map(cellText);
+        inferredCurrency = inferCurrencyFromHeaders(rawHeaders);
+        headers = rawHeaders.map(canonicalizeHeader);
+        requireSupplierPriceHeaders(headers,'XLSX');
+        continue;
+      }
+      sourceRowNumber += 1;
+      const record = Object.fromEntries(headers.map((name, index) => [name, cellText(values[index] ?? "")]));
+      if (inferredCurrency && !String(record.currency || "").trim()) record.currency = inferredCurrency;
+      const rawBuyPrice = values[headers.indexOf("buy_price")];
+      const buyPriceIsNumeric = typeof rawBuyPrice === "number"
+        || (rawBuyPrice && typeof rawBuyPrice === "object" && typeof rawBuyPrice.result === "number");
+      yield normalizeSupplierPriceRow({ sourceRowNumber, row: record, buyPriceIsNumeric }, options);
+      if (options.maxRows && sourceRowNumber >= options.maxRows) return;
+    }
+    if (!headers) throw new Error("XLSX_MISSING_HEADER");
+  }
+  if (!selectedWorksheet) throw new Error("XLSX_MISSING_WORKSHEET");
 }

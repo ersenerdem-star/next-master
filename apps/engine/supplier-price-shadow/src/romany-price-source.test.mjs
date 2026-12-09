@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import ExcelJS from 'exceljs';
+import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
+import { collectRomanySources, romanySourceConfig } from './romany-webdav.mjs';
+import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
+import { romanyStagingReview } from './romany-staging-review.mjs';
+
+test('all sheets are scanned and competing prices retain both source locations', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-workbook-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('First').addRows([['CODE','PRICE_EUR'], ['01',1.005], ['02',2], ['03',0]]);
+  workbook.addWorksheet('Second').addRows([['COD','PRICE_EUR'], ['01',1.01], ['02',2.25], ['04',null], ['05',4.125]]);
+  const source = join(directory, 'source.xlsx');
+  await workbook.xlsx.writeFile(source);
+  const outputDirectory = join(directory, 'result');
+  const receipt = await prepareRomanyWorkbook(source, { brand: 'VAG', sourceDate: '2026-12-02', outputDirectory });
+  assert.equal(receipt.sourceRows, 7);
+  assert.equal(receipt.duplicateCodes, 2);
+  assert.equal(receipt.conflictingCodes, 1);
+  assert.equal(receipt.excludedRows, 2);
+  assert.equal(receipt.candidateRows, 2);
+  assert.equal(receipt.requiresReview, true);
+  assert.equal(receipt.sourceDate,'2026-12-02');
+  assert.match(await readFile(join(outputDirectory,'candidate.csv'),'utf8'), /01,1\.01\n05,4\.13/);
+  assert.match(await readFile(join(outputDirectory,'duplicates.csv'),'utf8'), /02,2\.00,First,3,conflicting_prices\n02,2\.25,Second,3,conflicting_prices/);
+});
+
+test('a second worksheet with the wrong currency blocks candidate creation', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-currency-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('First').addRows([['CODE','PRICE_EUR'], ['01',1]]);
+  workbook.addWorksheet('Second').addRows([['CODE','PRICE_USD'], ['02',2]]);
+  const source = join(directory, 'source.xlsx');
+  await workbook.xlsx.writeFile(source);
+  await assert.rejects(prepareRomanyWorkbook(source, { brand: 'VAG', sourceDate: '2026-12-02', outputDirectory: join(directory,'result') }), /ROMANY_UNRECOGNIZED_HEADER:Second/);
+  await assert.rejects(readFile(join(directory,'result','candidate.csv')), {code:'ENOENT'});
+});
+
+test('the standard supplier parser still reads only its selected worksheet', async () => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('One').addRows([['Product_Code','Buy_Price_EUR'], ['A1',1]]);
+  workbook.addWorksheet('Two').addRows([['Product_Code','Buy_Price_EUR'], ['B1',2]]);
+  const file = await workbook.xlsx.writeBuffer();
+  const selected = [];
+  for await (const row of parseNormalizedSupplierPriceRowsFromXlsx(file, {worksheetName:'Two'})) {
+    selected.push([row.product_code,row.currency,row.buy_price]);
+  }
+  assert.deepEqual(selected, [['B1','EUR',2]]);
+});
+
+test('WebDAV refuses HTTP and keeps the reviewed snapshot on incomplete downloads', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-webdav-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const env = { ROMANY_WEBDAV_URL:'https://supplier.example/remote.php/dav/files/reader/Share%20Folder/', ROMANY_WEBDAV_USERNAME:'reader', ROMANY_WEBDAV_PASSWORD:'password', ROMANY_SOURCE_DIRECTORY:directory };
+  assert.throws(() => romanySourceConfig({...env, ROMANY_WEBDAV_URL:env.ROMANY_WEBDAV_URL.replace('https:', 'http:')}), /ROMANY_HTTPS_WEBDAV_REQUIRED/);
+  const config = romanySourceConfig(env);
+  let preparations = 0;
+  const prepare = async (file, {brand,sourceDate}) => {
+    assert.equal(await readFile(file,'utf8'), 'example');
+    assert.equal(sourceDate,'2026-12-02');
+    preparations += 1;
+    return {brand,sourceDate};
+  };
+  const fetchFile = (etag, length, contents = 'example') => async (url, options) => {
+    assert.equal(url.origin, 'https://supplier.example');
+    assert.equal(options.redirect, 'error');
+    return new Response(contents, {headers:{etag, 'content-length':length, 'last-modified':'Wed, 02 Dec 2026 09:38:00 GMT'}});
+  };
+  assert.ok((await collectRomanySources(config,{prepare,fetchFile:fetchFile('"version-1"','7')})).every(row=>row.status==='prepared_for_review'));
+  assert.ok((await collectRomanySources(config,{prepare,fetchFile:fetchFile('"version-2"','7')})).every(row=>row.status==='unchanged'));
+  const pointer = await readFile(join(directory,'vag','latest.json'),'utf8');
+  assert.ok((await collectRomanySources(config,{prepare,fetchFile:fetchFile('"version-3"','7','partial'.slice(0,3))})).every(row=>row.error==='ROMANY_DOWNLOAD_INCOMPLETE'));
+  assert.equal(await readFile(join(directory,'vag','latest.json'),'utf8'),pointer);
+  assert.equal(preparations,3);
+});
+
+test('the HTTP exception accepts only the approved Materom folder and app password', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-http-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = 'http://109.96.101.208:8080/remote.php/dav/files/reader/Share%20Folder/';
+  const settings = {
+    ROMANY_WEBDAV_URL: url, ROMANY_ALLOW_MATEROM_HTTP: '1', ROMANY_SOURCE_DIRECTORY: directory,
+    ROMANY_WEBDAV_USERNAME: 'reader', ROMANY_WEBDAV_APP_PASSWORD: 'test-only-app-secret',
+  };
+  assert.throws(() => romanySourceConfig({ ...settings, ROMANY_ALLOW_MATEROM_HTTP: '0' }), /ROMANY_HTTPS_WEBDAV_REQUIRED/);
+  assert.throws(() => romanySourceConfig({ ...settings, ROMANY_WEBDAV_URL: url.replace(':8080', ':8081') }), /ROMANY_HTTPS_WEBDAV_REQUIRED/);
+  assert.throws(() => romanySourceConfig({ ...settings, ROMANY_WEBDAV_USERNAME: 'other' }), /ROMANY_HTTPS_WEBDAV_REQUIRED/);
+  assert.throws(() => romanySourceConfig({ ...settings, ROMANY_WEBDAV_URL: url.replace('Share%20Folder', 'other') }), /ROMANY_HTTPS_WEBDAV_REQUIRED/);
+  assert.throws(() => romanySourceConfig({ ...settings, ROMANY_WEBDAV_APP_PASSWORD: '', ROMANY_WEBDAV_PASSWORD: 'main-password' }), /ROMANY_WEBDAV_CREDENTIALS_REQUIRED/);
+  const requests = [];
+  const results = await collectRomanySources(romanySourceConfig(settings), {
+    fetchFile: async (target, options) => {
+      requests.push(target.href);
+      assert.equal(options.redirect, 'error');
+      return new Response(null, { status: 302, headers: { location: 'http://other.example/' } });
+    },
+  });
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(request => request.startsWith(url)));
+  assert.ok(results.every(result => result.error === 'ROMANY_DOWNLOAD_HTTP_302'));
+});
+
+test('staging review reuses validated sources and holds incomplete candidates without calling intake', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-staging-review-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const known = '5a36b6b7395554f7e8b88b5c96605e35a792962e2aef743a56c25d88c839ee29';
+  const other = 'd'.repeat(64);
+  for (const [slug, brand, checksum] of [['nissens', 'Nissens', known], ['vag', 'VAG', other]]) {
+    const root = join(directory, slug);
+    await mkdir(join(root, checksum), { recursive: true });
+    await writeFile(join(root, 'latest.json'), JSON.stringify({ sha256: checksum }));
+    await writeFile(join(root, checksum, 'receipt.json'), JSON.stringify({ brand, sha256: checksum, requiresReview: true }));
+  }
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test-key' };
+  assert.throws(() => romanyStagingReview({ ...env, SUPPLIER_PRICE_TARGET_ENVIRONMENT: 'production' }), /ROMANY_REVIEW_STAGING_TARGET_REQUIRED/);
+  let requests = 0;
+  const run = romanyStagingReview(env, async () => { requests += 1; throw Error('unexpected request'); });
+  await run(directory, new AbortController().signal);
+  await run(directory, new AbortController().signal);
+  assert.equal(requests, 0);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'nissens', known, 'staging-review.json'), 'utf8')), {
+    status: 'already_reviewed_in_staging', releaseId: '39fe2b58-f6b5-473e-9664-9d3ff8403fbc', published: false,
+  });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, 'vag', other, 'staging-review.json'), 'utf8')), {
+    status: 'held_for_source_review', published: false,
+  });
+});
+
+test('a new complete candidate uses verified staging intake and stops at the queue', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-new-review-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const checksum = 'c'.repeat(64);
+  const root = join(directory, 'nissens');
+  const snapshot = join(root, checksum);
+  await mkdir(join(snapshot, 'review'), { recursive: true });
+  await writeFile(join(root, 'latest.json'), JSON.stringify({ sha256: checksum }));
+  await writeFile(join(snapshot, 'receipt.json'), JSON.stringify({ brand: 'Nissens', sha256: checksum, candidateRows: 1, sourceDate: '2026-12-09' }));
+  await writeFile(join(snapshot, 'review/candidate.csv'), 'Product_Code,Buy_Price_EUR\n001,1.50\n');
+  const origin = 'https://kaxsqafdevabkxofwdod.supabase.co';
+  const release = '11111111-1111-4111-8111-111111111111';
+  const session = '22222222-2222-4222-8222-222222222222';
+  const claims = { sub: 'c945231b-af64-486d-8ac4-f733ec906bd2', iss: `${origin}/auth/v1`, session_id: session };
+  const replies = new Map([
+    ['/rest/v1/rpc/start_supplier_price_verified_upload_session', { session_id: session, release_id: release,
+      storage_bucket: 'supplier-price-imports', storage_object_path: `b0000000-0000-4000-8000-000000000001/supplier-price/${session}/test.csv` }],
+    [`/storage/v1/object/supplier-price-imports/b0000000-0000-4000-8000-000000000001/supplier-price/${session}/test.csv`, {}],
+    ['/auth/v1/admin/generate_link', { hashed_token: 'test' }],
+    ['/auth/v1/verify', { access_token: `test.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test` }],
+    ['/rest/v1/rpc/request_supplier_price_upload_verification', { status: 'queued', release_id: release, published: false }],
+  ]);
+  const requests = [];
+  const run = romanyStagingReview({ ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test' }, async (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.origin, origin);
+    assert.equal(options.redirect, 'error');
+    requests.push(target.pathname);
+    assert.ok(replies.has(target.pathname));
+    return Response.json(replies.get(target.pathname));
+  });
+  await run(directory, new AbortController().signal);
+  await run(directory, new AbortController().signal);
+  assert.deepEqual(requests, [...replies.keys()]);
+  assert.deepEqual(JSON.parse(await readFile(join(snapshot, 'staging-review.json'), 'utf8')), { status: 'queued', releaseId: release, published: false });
+});
