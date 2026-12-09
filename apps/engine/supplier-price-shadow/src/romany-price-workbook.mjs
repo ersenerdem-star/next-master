@@ -44,8 +44,8 @@ async function writeCsv(file, header, rows) {
   }
 }
 
-export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDirectory, retainInspectionDatabase = true, profile }) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9 -]*$/.test(brand ?? '')) throw Error('ROMANY_INVALID_BRAND');
+export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDirectory, retainInspectionDatabase = true, profile, workbookReader = readSupplierPriceWorksheets }) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9 &-]*$/.test(brand ?? '')) throw Error('ROMANY_INVALID_BRAND');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(sourceDate ?? '') ||
       Number.isNaN(Date.parse(sourceDate)) || new Date(sourceDate).toISOString().slice(0, 10) !== sourceDate) {
     throw Error('ROMANY_INVALID_SOURCE_DATE');
@@ -60,7 +60,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       source_row integer not null, excluded_reason text, moq integer); begin`);
     const insert = db.prepare('insert into observations values (?,?,?,?,?,?,?)');
     const worksheets = [];
-    for await (const worksheet of readSupplierPriceWorksheets(input)) {
+    for await (const worksheet of workbookReader(input)) {
       const result = { name: worksheet.name, rows: 0, excluded: 0 };
       worksheets.push(result);
       let columns;
@@ -72,8 +72,8 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           const expected = profile?.headers ?? ['CODE', 'PRICE_EUR'];
           if (expected.some(header => headers.filter(value => value === header).length !== 1) ||
               headers.filter(Boolean).length !== expected.length) throw Error(`ROMANY_UNRECOGNIZED_HEADER:${worksheet.name}`);
-          columns = { code: headers.indexOf(profile?.code ?? 'CODE'), price: headers.indexOf('PRICE_EUR'),
-            moq: headers.indexOf(profile?.moq), brand: headers.indexOf('BRAND'), mapped: new Set(expected.map(value => headers.indexOf(value))) };
+          columns = { code: headers.indexOf(profile?.code ?? 'CODE'), price: headers.indexOf(profile?.price ?? 'PRICE_EUR'),
+            moq: headers.indexOf(profile?.moq), brand: headers.indexOf(profile?.brand ?? 'BRAND'), mapped: new Set(expected.map(value => headers.indexOf(value))) };
           continue;
         }
         if (values.some((value, index) => !columns.mapped.has(index) &&

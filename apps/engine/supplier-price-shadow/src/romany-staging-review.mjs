@@ -35,15 +35,17 @@ async function hashFile(path) {
   return digest.digest('hex');
 }
 
-export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false } = {}) {
+export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false, suppliedBaseline, sourceName = 'Romany' } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1') return null;
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
   const confirmedFullLists = new Set((env.ROMANY_CONFIRMED_FULL_LIST_SHA256 ?? '').split(/[\s,]+/).filter(value => sha.test(value)));
   const automaticImpact = env.ROMANY_AUTOMATIC_IMPACT_ENABLED !== '0';
-  const syncBaselines = automaticImpact && env.ROMANY_LIVE_BASELINE_ENABLED !== '0'
-    ? createRomanyBaselineSync(request, fetchRequest, [...reviewTargets.keys()])
-    : null;
+  const syncBaselines = suppliedBaseline
+    ? async () => new Map([[suppliedBaseline.slug, suppliedBaseline.manifest]])
+    : automaticImpact && env.ROMANY_LIVE_BASELINE_ENABLED !== '0'
+      ? createRomanyBaselineSync(request, fetchRequest, [...reviewTargets.keys()])
+      : null;
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   const headers = { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
 
@@ -94,11 +96,17 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
   }
 
   async function calculateImpact({ slug, path, receipt, manifest, dir, signal }) {
-    const key = manifest ? baselineObject(slug, manifest.version) : `baselines/${baselineDate}/${slug}.tsv.gz`;
-    const baseline = await request(`/storage/v1/object/authenticated/supplier-release-review/${key}`, { method: 'GET', signal });
-    if (!baseline.ok || !baseline.body) throw Error(`ROMANY_REVIEW_BASELINE_${baseline.status}`);
+    let baseline;
+    if (suppliedBaseline?.slug === slug) {
+      baseline = suppliedBaseline.body.stream();
+    } else {
+      const key = manifest ? baselineObject(slug, manifest.version) : `baselines/${baselineDate}/${slug}.tsv.gz`;
+      const response = await request(`/storage/v1/object/authenticated/supplier-release-review/${key}`, { method: 'GET', signal });
+      if (!response.ok || !response.body) throw Error(`ROMANY_REVIEW_BASELINE_${response.status}`);
+      baseline = response.body;
+    }
     return prepareRomanyImpact({
-      slug, baseline: baseline.body, candidate: path, receipt, directory: dir, signal,
+      slug, baseline, candidate: path, receipt, directory: dir, signal,
       ...(manifest && { expectedBaseline: manifest.rowCount, baselineKind: manifest.kind, comparedOn: manifest.date }),
     });
   }
@@ -148,9 +156,9 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
       const checksum = await hashFile(path);
       const session = await rpc('start_supplier_price_verified_upload_session', {
         input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
-        input_file_name: `Romany-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
+        input_file_name: `${sourceName}-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
         input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
-          ? `romany-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
+          ? `${sourceName.toLowerCase()}-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
         input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
       }, signal);
       if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||

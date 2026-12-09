@@ -13,6 +13,8 @@ src/**
 !src/direct-verified-release-runner.mjs
 !src/worker.mjs
 !src/romany-price-workbook.mjs
+!src/leyo-price-workbook.mjs
+!src/leyo-scania-staging.mjs
 !src/romany-price-impact.mjs
 !src/romany-baseline-sync.mjs
 !src/romany-brand-code.mjs
