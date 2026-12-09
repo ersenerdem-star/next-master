@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import React from 'react';
+import React,{act} from 'react';
+import {create,type ReactTestRenderer} from 'react-test-renderer';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {actionScope,parseReleaseActionEvidence,prepareDurableAction,publicationConfirmationKey,publishCommand,readDurableAction,
   reconcileDurableAction,recordActionFailure,releaseActionsTargetEnabled,releasePublicationReady,reviewCommand,updateDurableAction,
   type ActionReceipt,type DurableAction,type ReleaseActionEvidence} from '../../apps/web/src/shared/supplierReleaseActions.ts';
-import {createSupplierReleaseActionsClient,SupplierReleaseActionError} from '../../apps/web/src/infrastructure/api/supplierReleaseActionsApi.ts';
-import {SupplierReleaseActionView} from '../../apps/web/src/modules/admin/SupplierReleaseActionPanel.tsx';
-import {parseReleaseAudit} from '../../apps/web/src/shared/supplierReleaseReview.ts';
+import {createSupplierReleaseActionsClient,supplierReleaseActionsClient,SupplierReleaseActionError} from '../../apps/web/src/infrastructure/api/supplierReleaseActionsApi.ts';
+import {SupplierReleaseActionPanel,SupplierReleaseActionView} from '../../apps/web/src/modules/admin/SupplierReleaseActionPanel.tsx';
+import {parseReleaseAudit,releaseReviewState,type ReleaseReviewRow} from '../../apps/web/src/shared/supplierReleaseReview.ts';
+
+import {supplierUploadStatusView,SUPPLIER_UPLOAD_CANCELLED,type UploadStatus} from '../../apps/web/src/shared/supplierUploadProtocol.ts';
 
 const id=(n:number)=>`10000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const origin='https://portal.next-master.com';
@@ -185,7 +188,7 @@ function render(patch:Record<string,unknown>={}) {
   // automatic runtime for existing shared components such as Button.
   const previous=(globalThis as any).React;(globalThis as any).React=React;
   try{return renderToStaticMarkup(React.createElement(SupplierReleaseActionView,{tr:true,evidence,records:{review:null,publish:null},error:null,
-    loading:false,busy:false,confirmed:false,reason:'comparison_repaired',onConfirm:()=>{},onReason:()=>{},onRefresh:()=>{},onReview:()=>{},onApproveOverlap:()=>{},onPublish:()=>{},onRetry:()=>{},...patch} as any));
+    loading:false,busy:false,cancelling:false,confirmed:false,reason:'comparison_repaired',onConfirm:()=>{},onReason:()=>{},onRefresh:()=>{},onReview:()=>{},onApproveOverlap:()=>{},onPublish:()=>{},onCancel:()=>{},onRetry:()=>{},...patch} as any));
   }finally{(globalThis as any).React=previous;}
 }
 
@@ -297,4 +300,112 @@ test('stale approval blocks publication and approval until current checks are re
  assert.throws(()=>reviewCommand(blocked,'cross_brand_overlap_accepted',id(73)),/ACTION_NOT_READY/);
  assert.throws(()=>parseReleaseActionEvidence({...stale,overlapApprovalStale:'yes'},stale.releaseId),/ACTION_EVIDENCE_INVALID/);
  assert.doesNotThrow(()=>parseReleaseActionEvidence(evidence,evidence.releaseId));
+});
+
+
+test('validated upload shows the verified file name and cancel button, which guards concurrent actions',()=>{
+  const cancellable=parseReleaseActionEvidence({...evidence,canCancel:true,sourceFileName:'Iveco_Leyo_08122026.csv'},evidence.releaseId);
+  const html=render({evidence:cancellable});
+  assert.match(html,/Yüklenen dosya <strong>Iveco_Leyo_08122026\.csv<\/strong>/);
+  const start=html.indexOf('Yüklemeyi iptal et');
+  assert.ok(start>0);
+  assert.doesNotMatch(html.slice(html.lastIndexOf('<button',start),start),/disabled/);
+  for(const patch of [
+    {busy:true,cancelling:true},
+    {evidence:{...cancellable,publishOperation:{status:'running',decisionId:id(90),receipt:null,errorCode:null}}},
+  ]){
+    const pending=render({evidence:cancellable,confirmed:true,...patch});
+    for(const name of ['Yüklemeyi iptal et','Onayla ve yayınla']){
+      const index=pending.indexOf(name);
+      assert.ok(index>0);
+      assert.match(pending.slice(pending.lastIndexOf('<button',index),index),/disabled/);
+    }
+  }
+  assert.doesNotMatch(render(),/Yüklemeyi iptal et/);
+  assert.doesNotMatch(render({evidence:{...cancellable,isCurrent:true,status:'published'}}),/Yüklemeyi iptal et/);
+  const terminal=render({evidence:{...cancellable,status:'cancelled',canCancel:false,canPublish:false},confirmed:true});
+  assert.match(terminal,/Yükleme iptal edildi/);
+  assert.doesNotMatch(terminal,/type="checkbox"|Yüklemeyi iptal et|Onayla ve yayınla/);
+  for(const patch of [{sourceFileName:'private/storage.csv'},{canCancel:'true'},{canCancel:true,status:'published'}]){
+    assert.throws(()=>parseReleaseActionEvidence({...evidence,...patch},evidence.releaseId),/ACTION_EVIDENCE_INVALID/);
+  }
+});
+
+test('cancel submits the exact release revision and only accepts a matching terminal response',async()=>{
+  const scope=actionScope(evidence,origin);
+  const api=client(async(path,init)=>{
+    assert.equal(path,'/api/supplier-price-release-cancel');
+    assert.equal(init?.method,'POST');
+    assert.deepEqual(JSON.parse(String(init?.body)),{releaseId:evidence.releaseId,expectedReviewRevision:evidence.reviewRevision});
+    return Response.json({releaseId:evidence.releaseId,status:'cancelled'});
+  });
+  assert.deepEqual(await api.cancel(scope,evidence.reviewRevision),{releaseId:evidence.releaseId,status:'cancelled'});
+  for(const body of [{releaseId:id(99),status:'cancelled'},{releaseId:evidence.releaseId,status:'validated'}]){
+    const mismatched=client(async()=>Response.json(body));
+    await assert.rejects(mismatched.cancel(scope,evidence.reviewRevision),(err:SupplierReleaseActionError)=>err.outcome==='unknown');
+  }
+  const wrongActor=client(async()=>{assert.fail('A changed actor must not submit cancellation');},id(99));
+  await assert.rejects(wrongActor.cancel(scope,evidence.reviewRevision),/ACTION_ACTOR_CHANGED/);
+});
+
+
+test('cancel confirmation identifies the file and target, dismissing sends nothing, and success updates the panel',async()=>{
+  const globals=globalThis as typeof globalThis & {React:typeof React;IS_REACT_ACT_ENVIRONMENT:boolean};
+  const previous={window:globals.window,React:globals.React,act:globals.IS_REACT_ACT_ENVIRONMENT};
+  const original={...supplierReleaseActionsClient};
+  const confirmedEvidence={...evidence,supplier:'Leyo',brand:'DAF',canCancel:true,sourceFileName:'Iveco_Leyo_08122026.csv'};
+  let allowConfirmation=false,changes=0;
+  const prompts:string[]=[],requests:number[]=[];
+  let finishCancel:()=>void=()=>assert.fail('A cancellation request should be pending');
+  globals.React=React;
+  globals.IS_REACT_ACT_ENVIRONMENT=true;
+  globals.window={
+    location:{origin},
+    localStorage:storage(),
+    confirm(message:string){prompts.push(message);return allowConfirmation;},
+  } as unknown as Window & typeof globalThis;
+  supplierReleaseActionsClient.evidence=async()=>confirmedEvidence;
+  supplierReleaseActionsClient.cancel=async(scope,revision)=>{
+    assert.deepEqual(scope,actionScope(confirmedEvidence,origin));
+    requests.push(revision);
+    await new Promise<void>(resolve=>{finishCancel=resolve;});
+    return {releaseId:confirmedEvidence.releaseId,status:'cancelled'};
+  };
+  let renderer:ReactTestRenderer|undefined;
+  try{
+    await act(async()=>{renderer=create(React.createElement(SupplierReleaseActionPanel,{
+      releaseId:confirmedEvidence.releaseId,tr:true,onChanged:()=>{changes++;},
+    }));});
+    const buttons=()=>renderer!.root.findAllByType('button');
+    const cancel=()=>buttons().find(button=>button.findAllByType('span').some(span=>span.props.children==='Yüklemeyi iptal et'));
+    await act(async()=>{cancel()!.props.onClick();});
+    assert.deepEqual(requests,[]);
+    assert.match(prompts[0],/Iveco_Leyo_08122026\.csv.*Leyo \/ DAF/);
+    allowConfirmation=true;
+    await act(async()=>{cancel()!.props.onClick();});
+    assert.deepEqual(requests,[confirmedEvidence.reviewRevision]);
+    assert.equal(cancel()!.props.disabled,true);
+    assert.match(JSON.stringify(renderer!.toJSON()),/Yükleme iptal ediliyor/);
+    await act(async()=>{finishCancel();});
+    assert.equal(changes,1);
+    assert.equal(cancel(),undefined);
+    assert.match(JSON.stringify(renderer!.toJSON()),/Yükleme iptal edildi/);
+    assert.equal(renderer!.root.findAllByType('input').length,0);
+  }finally{
+    try{if(renderer)await act(async()=>{renderer!.unmount();});}
+    finally {
+      Object.assign(supplierReleaseActionsClient,original);
+      globals.window=previous.window;
+      globals.React=previous.React;
+      globals.IS_REACT_ACT_ENVIRONMENT=previous.act;
+    }
+  }
+});
+
+test('manual cancellation takes precedence over older upload audit and verification status',()=>{
+  const reviewRow={status:'cancelled',errorCode:SUPPLIER_UPLOAD_CANCELLED,audit:{reviewRequired:true}} as ReleaseReviewRow;
+  assert.equal(releaseReviewState(reviewRow),'cancelled');
+  assert.equal(releaseReviewState({...reviewRow,errorCode:'REVIEW_REJECTED'}),'rejected');
+  const uploadStatus={releaseStatus:'cancelled',verificationStatus:'verified',errorCode:SUPPLIER_UPLOAD_CANCELLED} as UploadStatus;
+  assert.deepEqual(supplierUploadStatusView(uploadStatus,true),{phase:'cancelled',message:'Yükleme iptal edildi.'});
 });

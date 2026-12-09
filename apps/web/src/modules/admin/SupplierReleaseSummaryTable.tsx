@@ -5,8 +5,8 @@ import {BrandPill} from '../../presentation/components/common/BrandPill';
 export function uploadSummaryStatus(row:ReleaseReviewRow,tr:boolean) {
   const state=releaseReviewState(row);
   const labels:Record<string,string>=tr
-    ? {active:'Yayında',previous_publication:'Önceki yayın',processing:'İşleniyor',awaiting_publication:'Yayın bekliyor',review_required:'İnceleme gerekli',processing_interrupted:'İşlem durdu',unverified:'Kontrol bekliyor',inactive:'Pasif',rejected:'Reddedildi'}
-    : {active:'Published',previous_publication:'Previous release',processing:'Processing',awaiting_publication:'Awaiting publication',review_required:'Needs review',processing_interrupted:'Interrupted',unverified:'Pending checks',inactive:'Inactive',rejected:'Rejected'};
+    ? {active:'Yayında',previous_publication:'Önceki yayın',processing:'İşleniyor',awaiting_publication:'Yayın bekliyor',review_required:'İnceleme gerekli',processing_interrupted:'İşlem durdu',unverified:'Kontrol bekliyor',inactive:'Pasif',cancelled:'İptal edildi',rejected:'Reddedildi'}
+    : {active:'Published',previous_publication:'Previous release',processing:'Processing',awaiting_publication:'Awaiting publication',review_required:'Needs review',processing_interrupted:'Interrupted',unverified:'Pending checks',inactive:'Inactive',cancelled:'Cancelled',rejected:'Rejected'};
   const tone=state==='active'?'success':['review_required','processing_interrupted','rejected'].includes(state)?'warning':'neutral';
   return {label:labels[state]||state,tone};
 }

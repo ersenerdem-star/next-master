@@ -5,6 +5,7 @@ import {build} from 'esbuild';
 import evidence from '../../netlify/functions/supplier-price-release-evidence.mts';
 import review from '../../netlify/functions/supplier-price-release-review.mts';
 import publish from '../../netlify/functions/supplier-price-release-publish.mts';
+import cancel from '../../netlify/functions/supplier-price-release-cancel.mts';
 import {supplierReleaseActionTarget} from '../../netlify/functions/_shared/supplier-release-actions.mts';
 
 const stage='kaxsqafdevabkxofwdod',prod='zjgueqijumzlfioihnkt';
@@ -17,17 +18,18 @@ const env={SUPPLIER_PRICE_RELEASE_ACTIONS_ENABLED:'true',SUPABASE_URL:url,SUPABA
 const command={releaseId:release,decisionId:decision,action:'recheck',reason:'comparison_repaired',expectedRevision:0,
  expectedStatus:'validated',expectedError:'BRAND_IDENTITY_COMPARISON_PENDING',expectedAudit:null};
 const publication={releaseId:release,decisionId:decision,expectedReviewRevision:1,expectedPreviousPublicationId:null};
+const cancellation={releaseId:release,expectedReviewRevision:1};
 const observed={actorId:actor,organizationId:org,releaseId:release,supplierId:supplier,brandId:brand,supplier:'Fixture supplier',brand:'Fixture brand',
  mode:'replace',status:'validated',reviewRevision:0,errorCode:'BRAND_IDENTITY_COMPARISON_PENDING',brandIdentityAudit:null,
  totalRows:999997,processedRows:999997,acceptedRows:999997,rejectedRows:0,warningRows:0,conflictRows:0,sourceVerified:true,
  currentPublicationId:null,currentReleaseId:null,currentPublicationVersion:null,isCurrent:false,canReview:true,canPublish:false,reviewOperation:null,publishOperation:null};
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
-test('all three endpoints bundle with the deployment parser',async()=>{
- const result=await build({entryPoints:['evidence','review','publish'].map(kind=>fileURLToPath(new URL(`../../netlify/functions/supplier-price-release-${kind}.mts`,import.meta.url))),
+test('all four endpoints bundle with the deployment parser',async()=>{
+ const result=await build({entryPoints:['evidence','review','publish','cancel'].map(kind=>fileURLToPath(new URL(`../../netlify/functions/supplier-price-release-${kind}.mts`,import.meta.url))),
   bundle:true,platform:'node',target:'node22',format:'esm',outdir:'/tmp/unused-admin-action-bundle',write:false,logLevel:'silent'});
- assert.equal(result.outputFiles.length,3);
+ assert.equal(result.outputFiles.length,4);
 });
-async function invoke(kind:'evidence'|'review'|'publish',changes:Record<string,any>={}){
+async function invoke(kind:'evidence'|'review'|'publish'|'cancel',changes:Record<string,any>={}){
  const previousFetch=globalThis.fetch,previousEnv=(globalThis as any).Netlify,calls:any[]=[];
  const settings={...env,...changes.env};(globalThis as any).Netlify={env:{get:(name:string)=>settings[name]}};
  const now=Math.floor(Date.now()/1000),claims={sub:actor,role:'authenticated',aud:'authenticated',iss:settings.SUPABASE_URL+'/auth/v1',
@@ -46,8 +48,18 @@ async function invoke(kind:'evidence'|'review'|'publish',changes:Record<string,a
   if(changes.transportFailure)throw Error(secret);
   if(changes.rpcFailure)return json(changes.rpcFailure,changes.rpcStatus||400);
   if(kind==='evidence'){
-   assert.equal(parsed.pathname,'/rest/v1/rpc/get_supplier_release_action_evidence');assert.equal(body.input_release_id,release);
+   const legacyPath='/rest/v1/rpc/get_supplier_release_action_evidence';
+   assert.equal(body.input_release_id,release);
+   if(changes.legacyEvidence&&parsed.pathname===legacyPath+'_with_cancel')return json({code:'PGRST202'},404);
+   assert.equal(parsed.pathname,changes.legacyEvidence?legacyPath:legacyPath+'_with_cancel');
    return json({...observed,privateKey:secret,...changes.receipt});
+  }
+  if(kind==='cancel'){
+   assert.equal(parsed.pathname,'/rest/v1/rpc/cancel_supplier_release_upload');
+   assert.equal(body.input_release_id,release);
+   assert.equal(body.input_expected_review_revision,changes.body?.expectedReviewRevision??cancellation.expectedReviewRevision);
+   assert.equal('input_request' in body,false);
+   return json({releaseId:release,status:'cancelled',privateKey:secret,...changes.receipt});
   }
   assert.equal(parsed.pathname,'/rest/v1/rpc/request_supplier_release_action');assert.equal(body.input_action,kind);
   return json({releaseId:release,decisionId:decision,action:kind==='publish'?'publish':'recheck',status:'queued',published:false,replayed:false,...changes.receipt});
@@ -56,8 +68,8 @@ async function invoke(kind:'evidence'|'review'|'publish',changes:Record<string,a
   const request=new Request(`${changes.origin||origin}/api/supplier-price-release-${kind}${kind==='evidence'?`?releaseId=${release}`:''}${changes.query||''}`,{
    method:changes.method||(kind==='evidence'?'GET':'POST'),headers:{'content-type':changes.contentType||'application/json',
     ...(changes.noAuth?{}:{authorization:`Bearer ${token}`}),...changes.headers},
-   ...(kind==='evidence'?{}:{body:changes.raw||JSON.stringify({...(kind==='review'?command:publication),...changes.body})})});
-  const response=await ({evidence,review,publish}[kind])(request);const data=await response.json();
+   ...(kind==='evidence'?{}:{body:changes.raw||JSON.stringify({...(kind==='review'?command:kind==='cancel'?cancellation:publication),...changes.body})})});
+  const response=await ({evidence,review,publish,cancel}[kind])(request);const data=await response.json();
   assert.ok(!JSON.stringify(data).includes(secret));return {status:response.status,data,calls};
  }finally{globalThis.fetch=previousFetch;(globalThis as any).Netlify=previousEnv;}
 }
@@ -160,4 +172,52 @@ test('overlap approval accepts only exact source and pointer CAS and never repor
  }
  const forged=await invoke('review',{body,receipt:{action:'reject',status:'overlap_approved',reviewRevision:1}});assert.equal(forged.status,503);
  const legacy=await invoke('evidence');assert.equal(legacy.data.canApproveOverlap,false);assert.equal(legacy.data.overlapApproved,false);assert.equal(legacy.data.overlapApprovalStale,false);assert.equal(legacy.data.sourceSha256,null);
+});
+
+test('evidence carries the original filename and cancellation permission with safe legacy defaults',async()=>{
+ const available=await invoke('evidence',{receipt:{canCancel:true,sourceFileName:'Iveco_Leyo_08122026.csv'}});
+ assert.equal(available.status,200);
+ assert.equal(available.data.canCancel,true);
+ assert.equal(available.data.sourceFileName,'Iveco_Leyo_08122026.csv');
+ const missing=await invoke('evidence',{legacyEvidence:true});
+ assert.equal(missing.status,200);
+ assert.equal(missing.data.canCancel,false);
+ assert.equal(missing.data.sourceFileName,null);
+ assert.equal(missing.calls.filter(x=>x.path.includes('/rpc/')).length,2);
+ const invalidName=await invoke('evidence',{receipt:{sourceFileName:'../private/price.csv'}});
+ assert.equal(invalidName.status,200);
+ assert.equal(invalidName.data.sourceFileName,null);
+ for(const receipt of [{canCancel:true,status:'published'},{canCancel:true,isCurrent:true},{canCancel:'true'}]){
+  assert.equal((await invoke('evidence',{receipt})).status,503);
+ }
+});
+
+test('cancel sends the exact authenticated release and revision and returns a bounded terminal result',async()=>{
+ const result=await invoke('cancel');
+ assert.equal(result.status,200);
+ assert.deepEqual(result.data,{releaseId:release,status:'cancelled'});
+ for(const body of [{expectedReviewRevision:-1},{releaseId:'not-a-uuid'},{organizationId:org},{decisionId:decision}]){
+  const invalid=await invoke('cancel',{body});
+  assert.equal(invalid.status,400);
+  assert.equal(invalid.calls.length,0);
+ }
+ const foreign=await invoke('cancel',{headers:{origin:'https://foreign.invalid'}});
+ assert.equal(foreign.status,403);
+ assert.equal(foreign.calls.length,0);
+ const unauthorized=await invoke('cancel',{profile:{role:'customer'}});
+ assert.equal(unauthorized.status,403);
+ assert.equal(unauthorized.calls.some(x=>x.path.includes('/rpc/')),false);
+});
+
+test('cancel does not claim success after a conflict, transport failure or mismatched receipt',async()=>{
+ const conflict=await invoke('cancel',{rpcFailure:{code:'P0001',message:'ACTION_CANCEL_STALE'}});
+ assert.equal(conflict.status,409);
+ assert.equal(conflict.data.outcome,'not_submitted');
+ for(const changes of [{transportFailure:true},{receipt:{releaseId:org}},{receipt:{status:'published'}}]){
+  const uncertain=await invoke('cancel',changes);
+  assert.equal(uncertain.status,503);
+  assert.equal(uncertain.data.outcome,'unknown');
+  assert.equal(uncertain.data.releaseId,release);
+  assert.equal(uncertain.calls.filter(x=>x.path.includes('/rpc/')).length,1);
+ }
 });

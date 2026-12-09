@@ -7,7 +7,7 @@ const STAGING='kaxsqafdevabkxofwdod',PRODUCTION='zjgueqijumzlfioihnkt';
 const STAGING_ORIGIN='https://next-master-v3-staging-20261006.netlify.app',PRODUCTION_ORIGIN='https://portal.next-master.com';
 const BODY_LIMIT=24576,AUDIT_LIMIT=16384;
 type RecordValue=Record<string,unknown>;
-type Kind='evidence'|'review'|'publish';
+type Kind='evidence'|'review'|'publish'|'cancel';
 const record=(v:unknown):v is RecordValue=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const count=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 const nullableUuid=(v:unknown)=>v===null||supplierUuid(v);
@@ -28,7 +28,7 @@ export function supplierReleaseActionTarget(requestUrl:string,read:(key:string)=
  return null;
 }
 
-export async function readSupplierReleaseActionBody(req:Request,kind:'review'|'publish'){
+export async function readSupplierReleaseActionBody(req:Request,kind:Exclude<Kind,'evidence'>){
  if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type')||''))throw new ActionError(400,'ACTION_INPUT_INVALID');
  const reader=req.body?.getReader();if(!reader)throw new ActionError(400,'ACTION_INPUT_INVALID');
  let bytes=0;const chunks:Uint8Array[]=[];
@@ -37,6 +37,11 @@ export async function readSupplierReleaseActionBody(req:Request,kind:'review'|'p
  }}finally{reader.releaseLock();}
  let body:unknown;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new ActionError(400,'ACTION_INPUT_INVALID');}
  const reviewKeys=['releaseId','decisionId','action','reason','expectedRevision','expectedStatus','expectedError','expectedAudit'];
+ if(kind==='cancel'){
+  if(!record(body)||!exactKeys(body,['releaseId','expectedReviewRevision'])
+   ||!supplierUuid(body.releaseId)||!count(body.expectedReviewRevision))throw new ActionError(400,'ACTION_INPUT_INVALID');
+  return body;
+ }
  const keys=kind==='review'?(record(body)&&body.action==='approve_overlap'?[...reviewKeys,'expectedSourceSha256','expectedMatchSha256','expectedRowsSha256','expectedPreviousPublicationId']:reviewKeys)
   :['releaseId','decisionId','expectedReviewRevision','expectedPreviousPublicationId'];
  if(!record(body)||!exactKeys(body,keys)||!supplierUuid(body.releaseId)||!supplierUuid(body.decisionId))
@@ -96,7 +101,12 @@ export function safeSupplierReleaseEvidence(value:unknown,releaseId:string,calle
  const publicationBlocker=value.publicationBlocker??null;
  if(publicationBlocker!==null&&(typeof publicationBlocker!=='string'||!['SOURCE_COMPATIBILITY_REQUIRED','LEGACY_COMMERCIAL_FIELDS_UNSUPPORTED'].includes(publicationBlocker))
   ||publicationBlocker!==null&&value.canPublish!==false)throw Error('ACTION_EVIDENCE_INVALID');
- const result:RecordValue={publicationBlocker};
+ const candidateName=value.sourceFileName;
+ const sourceFileName=typeof candidateName==='string'&&candidateName.length>0&&candidateName.length<=512
+  && !/[\/\\\x00-\x1f\x7f]/.test(candidateName)?candidateName:null;
+ if((value.canCancel!==undefined&&typeof value.canCancel!=='boolean')
+  ||(value.canCancel===true&&(value.status!=='validated'||value.isCurrent)))throw Error('ACTION_EVIDENCE_INVALID');
+ const result:RecordValue={publicationBlocker,sourceFileName,canCancel:value.canCancel===true};
  for(const key of ['actorId','organizationId','releaseId','supplierId','brandId','supplier','brand','mode','status','reviewRevision','errorCode','brandIdentityAudit',
   'totalRows','processedRows','acceptedRows','rejectedRows','warningRows','conflictRows','sourceVerified','currentPublicationId','currentReleaseId','currentPublicationVersion','isCurrent','canReview','canPublish'])result[key]=clone(value[key]);
  result.sourceSha256=value.sourceSha256??null;result.canApproveOverlap=value.canApproveOverlap===true;result.overlapApproved=value.overlapApproved===true;result.overlapApprovalStale=value.overlapApprovalStale===true;result.overlapMatchFingerprint=value.overlapMatchFingerprint??null;result.overlapRowsFingerprint=value.overlapRowsFingerprint??null;
@@ -132,19 +142,36 @@ export async function handleSupplierReleaseAction(req:Request,kind:Kind){
    const id=params.get('releaseId');if(!supplierUuid(id)||[...params.keys()].length!==1)throw new ActionError(400,'ACTION_INPUT_INVALID');releaseId=id;
   }else{
    if([...params.keys()].length)throw new ActionError(400,'ACTION_INPUT_INVALID');
-   body=await readSupplierReleaseActionBody(req,kind);releaseId=body.releaseId as string;decisionId=body.decisionId as string;
+   body=await readSupplierReleaseActionBody(req,kind);
+   releaseId=body.releaseId as string;
+   if(kind!=='cancel')decisionId=body.decisionId as string;
   }
   const caller=await resolveSupplierUpgradeAdmin(req,target.url,anon,service);
   const proof={input_project_ref:target.projectRef,input_actor_id:caller.actorId,input_organization_id:caller.organizationId,
    input_auth_session_id:caller.authSessionId,input_token_iat:caller.issuedAt,input_token_exp:caller.expiresAt};
-  const rpc=kind==='evidence'?'get_supplier_release_action_evidence':'request_supplier_release_action';
-  const args=kind==='evidence'?{...proof,input_release_id:releaseId}:{...proof,input_action:kind,input_request:body};
+  const callRpc=(rpc:string,args:RecordValue)=>supplierUpgradeFetch(`${target.url}/rest/v1/rpc/${rpc}`,{
+   method:'POST',headers:supplierUpgradeServiceHeaders(service),body:JSON.stringify({...proof,...args})},8000);
+  const releaseArgs={input_release_id:releaseId};
   submitted=kind!=='evidence';
-  // Acceptance/evidence only; neither endpoint waits for the full row audit.
-  const {response,data}=await supplierUpgradeFetch(`${target.url}/rest/v1/rpc/${rpc}`,{
-   method:'POST',headers:supplierUpgradeServiceHeaders(service),body:JSON.stringify(args)},8000);
+  let result;
+  if(kind==='evidence'){
+   result=await callRpc('get_supplier_release_action_evidence_with_cancel',releaseArgs);
+   // Preserve evidence during staged rollouts while the new RPC is unavailable.
+   if(!result.response.ok&&record(result.data)&&result.data.code==='PGRST202'){
+    result=await callRpc('get_supplier_release_action_evidence',releaseArgs);
+   }
+  }else if(kind==='cancel'){
+   result=await callRpc('cancel_supplier_release_upload',{...releaseArgs,input_expected_review_revision:body!.expectedReviewRevision});
+  }else{
+   result=await callRpc('request_supplier_release_action',{input_action:kind,input_request:body});
+  }
+  const {response,data}=result;
   if(!response.ok){const denial=rpcDenial(data);if(denial)throw denial;throw Error('ACTION_RESPONSE_UNCONFIRMED');}
   if(kind==='evidence')return json(safeSupplierReleaseEvidence(data,releaseId,caller));
+  if(kind==='cancel'){
+   if(!record(data)||data.releaseId!==releaseId||data.status!=='cancelled')throw Error('ACTION_RECEIPT_INVALID');
+   return json({releaseId,status:'cancelled'});
+  }
   const receipt=safeReceipt(data,releaseId,decisionId!);
   if(kind==='review'&&(receipt.action!==body!.action||receipt.published!==false
     ||!['queued','running','rechecked_clear','overlap_approved','review_required','rejected','failed'].includes(String(receipt.status))))throw Error('ACTION_RECEIPT_INVALID');
@@ -155,7 +182,10 @@ export async function handleSupplierReleaseAction(req:Request,kind:Kind){
  }catch(error){
   if(error instanceof SupplierUpgradeError)return json({error:error.message,code:'ACTION_AUTH_DENIED',outcome:'not_submitted',releaseId,decisionId},error.status);
   if(error instanceof ActionError)return json({error:error.status===409?'The release or decision has changed. Refresh its evidence.':'This release action is unavailable for this request.',code:error.code,outcome:'not_submitted',releaseId,decisionId},error.status);
-  return json({error:submitted?'Acceptance could not be confirmed. Check this same decision before retrying.':'Release evidence could not be verified.',
+  const unknownMessage=kind==='cancel'
+   ?'Cancellation could not be confirmed. Refresh this upload before retrying.'
+   :'Acceptance could not be confirmed. Check this same decision before retrying.';
+  return json({error:submitted?unknownMessage:'Release evidence could not be verified.',
    code:submitted?'ACTION_OUTCOME_UNKNOWN':'ACTION_UNAVAILABLE',outcome:submitted?'unknown':'not_submitted',releaseId,decisionId},503);
  }
 }

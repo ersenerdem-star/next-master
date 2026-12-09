@@ -6,6 +6,7 @@ export type ReviewCommand = {
   expectedSourceSha256?:string; expectedMatchSha256?:string; expectedRowsSha256?:string; expectedPreviousPublicationId?:string|null;
 };
 export type PublishCommand = {releaseId:string; decisionId:string; expectedReviewRevision:number; expectedPreviousPublicationId:string|null};
+export type CancelCommand = {releaseId:string; expectedReviewRevision:number};
 export type ActionKind = 'review' | 'publish';
 export type ActionReceipt = {
   releaseId:string; decisionId:string; status:'queued'|'running'|'rechecked_clear'|'overlap_approved'|'review_required'|'rejected'|'published'|'failed';
@@ -21,6 +22,7 @@ export type ReleaseActionEvidence = {
   totalRows:number; processedRows:number; acceptedRows:number; rejectedRows:number; warningRows:number; conflictRows:number;
   sourceVerified:boolean; currentPublicationId:string|null; currentReleaseId:string|null; currentPublicationVersion:number|null;
   isCurrent:boolean; canReview:boolean; canPublish:boolean; reviewOperation:ReleaseOperation|null; publishOperation:ReleaseOperation|null;
+  canCancel?:boolean; sourceFileName?:string|null;
   publicationBlocker?:'SOURCE_COMPATIBILITY_REQUIRED'|'LEGACY_COMMERCIAL_FIELDS_UNSUPPORTED'|null;
   canApproveOverlap?:boolean; overlapApproved?:boolean; overlapApprovalStale?:boolean; sourceSha256?:string|null; overlapMatchFingerprint?:string|null; overlapRowsFingerprint?:string|null;
 };
@@ -85,6 +87,10 @@ export function parseReleaseActionEvidence(value:unknown,releaseId:string):Relea
     ||!['reviewRevision','totalRows','processedRows','acceptedRows','rejectedRows','warningRows','conflictRows'].every(k=>count(e[k]))
     ||!code(e.errorCode)||!audit(e.brandIdentityAudit)||!nullableUuid(e.currentPublicationId)||!nullableUuid(e.currentReleaseId)
     ||!(e.currentPublicationVersion===null||count(e.currentPublicationVersion)))throw new Error('ACTION_EVIDENCE_INVALID');
+  const sourceFileName=e.sourceFileName??null;
+  if(sourceFileName!==null&&(typeof sourceFileName!=='string'||sourceFileName.length<1||sourceFileName.length>512||/[\/\\\x00-\x1f\x7f]/.test(sourceFileName))
+    ||e.canCancel!==undefined&&typeof e.canCancel!=='boolean'
+    ||e.canCancel===true&&(e.status!=='validated'||e.isCurrent!==false))throw new Error('ACTION_EVIDENCE_INVALID');
   const publicationBlocker=e.publicationBlocker??null;
   if((e.canApproveOverlap!==undefined&&typeof e.canApproveOverlap!=='boolean')||(e.overlapApproved!==undefined&&typeof e.overlapApproved!=='boolean')
     ||(e.overlapApprovalStale!==undefined&&typeof e.overlapApprovalStale!=='boolean')
@@ -92,7 +98,7 @@ export function parseReleaseActionEvidence(value:unknown,releaseId:string):Relea
   if(e.canApproveOverlap===true&&(!e.canReview||e.errorCode!=='CROSS_BRAND_BULK_OVERLAP'||!e.sourceSha256||!e.overlapMatchFingerprint||!e.overlapRowsFingerprint))throw new Error('ACTION_EVIDENCE_INVALID');
   if(publicationBlocker!==null&&(typeof publicationBlocker!=='string'||!['SOURCE_COMPATIBILITY_REQUIRED','LEGACY_COMMERCIAL_FIELDS_UNSUPPORTED'].includes(publicationBlocker))
     ||publicationBlocker!==null&&e.canPublish!==false)throw new Error('ACTION_EVIDENCE_INVALID');
-  return {...clone(e),publicationBlocker,reviewOperation:parseOperation(e.reviewOperation,releaseId),publishOperation:parseOperation(e.publishOperation,releaseId)} as ReleaseActionEvidence;
+  return {...clone(e),sourceFileName,canCancel:e.canCancel===true,publicationBlocker,reviewOperation:parseOperation(e.reviewOperation,releaseId),publishOperation:parseOperation(e.publishOperation,releaseId)} as ReleaseActionEvidence;
 }
 
 export function releasePublicationReady(e:ReleaseActionEvidence|null) {
@@ -104,7 +110,7 @@ export function releasePublicationReady(e:ReleaseActionEvidence|null) {
 export function publicationConfirmationKey(e:ReleaseActionEvidence) {
   return JSON.stringify([e.actorId,e.organizationId,e.releaseId,e.supplierId,e.brandId,e.supplier,e.brand,e.mode,e.totalRows,
     e.reviewRevision,e.status,e.errorCode,e.brandIdentityAudit,e.currentPublicationId,e.currentPublicationVersion,e.canPublish,e.sourceVerified,e.publicationBlocker??null,
-    e.canApproveOverlap??false,e.overlapApproved??false,e.overlapApprovalStale??false,e.sourceSha256??null,e.overlapMatchFingerprint??null,e.overlapRowsFingerprint??null]);
+    e.canApproveOverlap??false,e.overlapApproved??false,e.overlapApprovalStale??false,e.sourceSha256??null,e.overlapMatchFingerprint??null,e.overlapRowsFingerprint??null,e.sourceFileName??null]);
 }
 export function actionScope(e:ReleaseActionEvidence,origin:string):ActionScope {
   if(!['https://portal.next-master.com','https://next-master-v3-staging-20261006.netlify.app'].includes(origin))throw new Error('ACTION_SCOPE_INVALID');

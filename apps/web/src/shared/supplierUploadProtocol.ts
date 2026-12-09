@@ -1,8 +1,9 @@
-export type UploadPhase='hashing'|'admitting'|'uploading'|'verifying'|'queued'|'verified'|'failed'|'paused'|'unknown'|'attention';
+export type UploadPhase='hashing'|'admitting'|'uploading'|'verifying'|'queued'|'verified'|'failed'|'paused'|'unknown'|'attention'|'cancelled';
 export type UploadProgress={phase:UploadPhase;bytes:number;totalBytes:number;sessionId?:string;releaseId?:string;message:string};
 export type UploadStatus={sessionId:string;releaseId:string;uploadStatus:string;verificationStatus:string;transferReady:boolean;
  totalBytes:number;totalRows:number;processedRows:number;releaseStatus:string;errorCode:string|null;releaseUpdatedAt:string;
  expiresAt:string;updatedAt:string;published:false;failureReason?:string|null};
+export const SUPPLIER_UPLOAD_CANCELLED='ACTION_UPLOAD_CANCELLED';
 export const SUPPLIER_PROCESSING_INTERRUPTED='SUPPLIER_PROCESSING_INTERRUPTED';
 export const SUPPLIER_SOURCE_UNSUPPORTED_FIELDS={
  SOURCE_UNSUPPORTED_STOCK_QTY:{column:'Stock_Qty',en:'stock quantity',tr:'stok miktarı'},
@@ -53,6 +54,8 @@ export function supplierProcessingInterruptedMessage(tr=false,reason?:string|nul
 export function supplierUploadStatusView(status:UploadStatus,tr=false):{phase:UploadPhase;message:string} {
  const displayStatuses:Record<string,string>={received:'Alındı',uploaded:'Yüklendi',staged:'Satırlar hazırlandı',validated:'Doğrulandı',published:'Yayında',failed:'Başarısız',cancelled:'İptal edildi',archived:'Arşivlendi'};
  const displayStatus=tr?(displayStatuses[status.releaseStatus]||status.releaseStatus):status.releaseStatus;
+ if(status.releaseStatus==='cancelled'&&status.errorCode===SUPPLIER_UPLOAD_CANCELLED)
+  return {phase:'cancelled',message:tr?'Yükleme iptal edildi.':'The upload was cancelled.'};
  const invalid=sourceInvalidMessage(status.errorCode,tr);
  if(invalid)return {phase:'failed',message:invalid};
  const unsupported=sourceUnsupportedMessage(status.errorCode,tr);

@@ -2,6 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '../../presentation/components/common/Button';
 import {supplierReleaseActionsClient,SupplierReleaseActionError} from '../../infrastructure/api/supplierReleaseActionsApi';
 import {parseReleaseAudit} from '../../shared/supplierReleaseReview';
+import {SUPPLIER_UPLOAD_CANCELLED} from '../../shared/supplierUploadProtocol';
 import {actionScope,prepareDurableAction,publicationConfirmationKey,publishCommand,readDurableAction,reconcileDurableAction,recordActionFailure,
   releasePublicationReady,reviewCommand,updateDurableAction,type ActionKind,type DurableAction,type ReceiptStorage,
   type ReleaseActionEvidence,type ReviewReason} from '../../shared/supplierReleaseActions';
@@ -11,6 +12,9 @@ const unresolved=(r:DurableAction|null)=>Boolean(r&&['pending','unknown'].includ
 export function releaseActionErrorMessage(code:string,tr:boolean) {
   if(code.includes('LEGACY_COMMERCIAL_FIELDS_UNSUPPORTED'))return tr?'Mevcut fiyatlarda bu motorun koruyamadığı ticari alanlar var. Yayın engellendi; bu alanlar korunacak şekilde uyumlu içe aktarma gerekiyor.':'Current prices contain commercial fields this engine cannot preserve. Publication is blocked until a compatible import preserves those fields.';
   if(code.includes('SOURCE_COMPATIBILITY_REQUIRED'))return tr?'Kaynak dosyanın desteklenmeyen ticari alanlar açısından kontrolü tamamlanmadı. Fiyat yayını bekletiliyor.':'The source file has not completed the check for unsupported commercial fields. Publication is on hold.';
+  if(code==='ACTION_CANCEL_OUTCOME_UNKNOWN')return tr?'İptal sonucu doğrulanamadı. Yüklemenin durumunu görmek için güncel kontrolü alın.':'Cancellation could not be confirmed. Refresh the evidence to check the upload status.';
+  if(code==='ACTION_ALREADY_PENDING')return tr?'Bu yükleme için bir işlem sürüyor. İşlem tamamlandığında güncel kontrolü alın.':'An action is in progress for this upload. Refresh the evidence when it finishes.';
+  if(code==='ACTION_CANCEL_FAILED'||code==='ACTION_STATE_DENIED')return tr?'Yükleme iptal edilemedi. Güncel kontrolü alıp durumunu kontrol edin.':'The upload could not be cancelled. Refresh the evidence to check its status.';
   if(code.includes('NOT_ENABLED'))return tr?'İnceleme ve yayın işlemleri bu ortamda henüz etkin değil.':'Review and publication actions are not enabled in this environment.';
   if(code.includes('AUTH')||code.includes('ACTOR'))return tr?'Oturum değişti veya doğrulanamadı. Kendi hesabınızla giriş yapıp kontrolü yenileyin.':'Your session changed or could not be verified. Sign in and refresh the evidence.';
   if(code.includes('STORAGE'))return tr?'İşlem kimliği bu tarayıcıda güvenle saklanamıyor. Gönderim durduruldu; mevcut işlem kaydını silmeyin.':'This browser cannot safely retain the decision receipt. Submission is blocked; keep the existing receipt.';
@@ -19,34 +23,46 @@ export function releaseActionErrorMessage(code:string,tr:boolean) {
   return tr?'İşlem doğrulanamadı. Kontrolü yenileyin; sonuç alınmadan yayın tamamlandı kabul etmeyin.':'The operation could not be verified. Refresh the evidence; publication is incomplete until a receipt is confirmed.';
 }
 
-type ViewProps={tr:boolean;evidence:ReleaseActionEvidence|null;records:Records;error:string|null;loading:boolean;busy:boolean;
+type ViewProps={tr:boolean;evidence:ReleaseActionEvidence|null;records:Records;error:string|null;loading:boolean;busy:boolean;cancelling:boolean;
   confirmed:boolean;reason:ReviewReason;onConfirm:(checked:boolean)=>void;onReason:(reason:ReviewReason)=>void;
-  onRefresh:()=>void;onReview:()=>void;onApproveOverlap:()=>void;onPublish:()=>void;onRetry:(kind:ActionKind)=>void;};
+  onRefresh:()=>void;onReview:()=>void;onApproveOverlap:()=>void;onPublish:()=>void;onCancel:()=>void;onRetry:(kind:ActionKind)=>void;};
 export function SupplierReleaseActionView(p:ViewProps) {
   const {tr,evidence:e,records}=p;
   const pending=unresolved(records.review)||unresolved(records.publish);
   const remotePending=Boolean(e&&[e.reviewOperation,e.publishOperation].some(op=>op&&['queued','running'].includes(op.status)));
-  const ready=releasePublicationReady(e)&&!pending&&!remotePending&&!p.error;
+  const cancelled=e?.status==='cancelled';
+  const rejected=cancelled&&e?.errorCode==='REVIEW_REJECTED';
+  const canCancel=e?.canCancel===true&&e.status==='validated'&&!e.isCurrent;
+  const ready=releasePublicationReady(e)&&!pending&&!remotePending&&!p.cancelling&&!p.error;
   const awaitingConfirmation=ready&&!p.confirmed&&!p.busy&&!p.loading;
   const overlap=e?parseReleaseAudit(e.brandIdentityAudit,e.brandId):null;
   return <section className="list-stack" aria-label={tr?'İnceleme ve yayın':'Review and publication'} style={{borderTop:'1px solid var(--border-color, #d8e1ee)',paddingTop:16}}>
     <div className="toolbar toolbar--wrap"><strong>{tr?'İnceleme ve yayın':'Review and publication'}</strong>
-      <Button variant="secondary" disabled={p.loading||p.busy} onClick={p.onRefresh}>{tr?'Güncel kontrolü al':'Refresh evidence'}</Button></div>
+      <Button variant="secondary" disabled={p.loading||p.busy} onClick={p.onRefresh}>{tr?'Güncel kontrolü al':'Refresh evidence'}</Button>
+      {canCancel?<Button variant="secondary" disabled={p.busy||p.loading||pending||remotePending||Boolean(p.error)} onClick={p.onCancel}>
+        {tr?'Yüklemeyi iptal et':'Cancel upload'}
+      </Button>:null}
+    </div>
     {p.loading?<span role="status">{tr?'Güncel durum doğrulanıyor…':'Verifying the current status…'}</span>:null}
     {p.error?<p role="alert" className="error-text">{releaseActionErrorMessage(p.error,tr)}</p>:null}
     {e?<>
       <strong>{e.supplier} · {e.brand}</strong>
+      {e.sourceFileName?<p style={{overflowWrap:'anywhere'}}>{tr?'Yüklenen dosya':'Uploaded file'} <strong>{e.sourceFileName}</strong></p>:null}
+      {p.cancelling?<span role="status">{tr?'Yükleme iptal ediliyor…':'Cancelling upload…'}</span>:null}
+      {cancelled?<p role="status">{rejected
+        ?(tr?'Dosya reddedildi ve yayınlanmadı.':'The file was rejected before publication.')
+        :(tr?'Yükleme iptal edildi.':'The upload was cancelled.')}</p>:null}
       <span>{tr?'Dosya satırları':'Source rows'}: {e.totalRows.toLocaleString(tr?'tr-TR':'en-US')} · {tr?'Kabul':'Accepted'}: {e.acceptedRows.toLocaleString(tr?'tr-TR':'en-US')}</span>
       <span>{tr?'Çakışma':'Conflicts'}: {e.conflictRows.toLocaleString()} · {tr?'Reddedilen':'Rejected'}: {e.rejectedRows.toLocaleString()} · {tr?'Uyarı':'Warnings'}: {e.warningRows.toLocaleString()}</span>
       <span>{e.sourceVerified?(tr?'Dosya kaynağı doğrulandı.':'Source file verified.'):(tr?'Dosya kaynağı henüz doğrulanmadı.':'Source file has not been verified.')}</span>
-      {e.publicationBlocker?<p role="status">{releaseActionErrorMessage(e.publicationBlocker,tr)}</p>:null}
-      {e.overlapApprovalStale?<p role="alert">{tr?'Önceki marka örtüşmesi onayı güncelliğini yitirdi. “Güncel kontrolü al” düğmesine basın, ardından “Kontrolü tamamla” ile dosyayı yeniden değerlendirin. Örtüşme devam ederse yeni sonucu inceleyip yeniden onaylayın.':'The previous brand overlap approval is stale. Select “Refresh evidence”, then “Complete checks” to reassess the file. If the overlap remains, review the new result and approve it again.'}</p>:null}
+      {!cancelled&&e.publicationBlocker?<p role="status">{releaseActionErrorMessage(e.publicationBlocker,tr)}</p>:null}
+      {!cancelled&&e.overlapApprovalStale?<p role="alert">{tr?'Önceki marka örtüşmesi onayı güncelliğini yitirdi. “Güncel kontrolü al” düğmesine basın, ardından “Kontrolü tamamla” ile dosyayı yeniden değerlendirin. Örtüşme devam ederse yeni sonucu inceleyip yeniden onaylayın.':'The previous brand overlap approval is stale. Select “Refresh evidence”, then “Complete checks” to reassess the file. If the overlap remains, review the new result and approve it again.'}</p>:null}
       <span>{tr?'Bu yükleme motorundaki yayın':'Publication in this upload system'}: {e.currentPublicationVersion===null?(tr?'Önceki yayın kaydı yok; başka yöntemlerle yüklenmiş mevcut fiyatlar bulunabilir.':'No previous publication record; prices imported by other methods may still exist.'):`v${e.currentPublicationVersion}`}</span>
       {e.currentPublicationId?<details><summary>{tr?'Teknik ayrıntılar':'Technical details'}</summary><span className="operations-subtle">{e.currentPublicationId}</span></details>:null}
       {remotePending?<p role="status">{e.publishOperation&&['queued','running'].includes(e.publishOperation.status)
         ?(tr?'Fiyat yayını sürüyor. Sonuç otomatik kontrol ediliyor.':'Price publication is in progress. Its result is checked automatically.')
         :(tr?'Kontrol sürüyor. Sonuç otomatik kontrol ediliyor.':'Review is in progress. Its result is checked automatically.')}</p>:null}
-      {e.canReview?<div className="list-stack">
+      {!cancelled&&e.canReview?<div className="list-stack">
         <label>{tr?'İnceleme kararı':'Review decision'}<select value={p.reason} disabled={p.busy||pending||remotePending||Boolean(p.error)} onChange={event=>p.onReason(event.target.value as ReviewReason)}>
           <option value="comparison_repaired">{tr?'Marka ve dosya kontrolünü tamamla':'Complete brand and file checks'}</option>
           <option value="wrong_brand_file">{tr?'Yanlış marka dosyası — reddet':'Wrong brand file — reject'}</option>
@@ -57,7 +73,7 @@ export function SupplierReleaseActionView(p:ViewProps) {
           {p.reason==='comparison_repaired'?(tr?'Kontrolü tamamla':'Complete checks'):(tr?'Dosyayı reddet':'Reject source')}
         </Button>
       </div>:null}
-      {e.canApproveOverlap&&!e.overlapApprovalStale&&e.sourceSha256&&e.overlapMatchFingerprint&&e.overlapRowsFingerprint&&e.errorCode==='CROSS_BRAND_BULK_OVERLAP'?<div className="list-stack" role="group" aria-label={tr?'Marka örtüşmesi onayı':'Brand overlap approval'}>
+      {!cancelled&&e.canApproveOverlap&&!e.overlapApprovalStale&&e.sourceSha256&&e.overlapMatchFingerprint&&e.overlapRowsFingerprint&&e.errorCode==='CROSS_BRAND_BULK_OVERLAP'?<div className="list-stack" role="group" aria-label={tr?'Marka örtüşmesi onayı':'Brand overlap approval'}>
         <strong>{tr?'Marka örtüşmesini onayla':'Approve brand overlap'}</strong>
         <p>{tr?`${e.supplier} / ${e.brand} dosyasında başka markalarla kod örtüşmesi bulundu. Kaynağı ve örtüşme ayrıntılarını kontrol ettiyseniz bu dosya için onay verebilirsiniz.`
           :`The ${e.supplier} / ${e.brand} file has product codes shared with other brands. After reviewing the source and overlap details, you can approve this file.`}</p>
@@ -68,8 +84,8 @@ export function SupplierReleaseActionView(p:ViewProps) {
         </Button>
       </div>:null}
       {ready?<p role="status">{tr?'Güncel sunucu kontrolü yayına hazır olduğunu doğruladı.':'The current server check confirms that this release is ready to publish.'}</p>
-        :!e.isCurrent&&!e.publicationBlocker?<p>{tr?'Yayın için temiz ve güncel kontrol sonucu gerekiyor.':'Publication requires clear, current evidence.'}</p>:null}
-      {!e.isCurrent?<>
+        :!cancelled&&!e.isCurrent&&!e.publicationBlocker&&!p.cancelling?<p>{tr?'Yayın için temiz ve güncel kontrol sonucu gerekiyor.':'Publication requires clear, current evidence.'}</p>:null}
+      {cancelled?null:!e.isCurrent?<>
         <p>{tr?`${e.supplier} / ${e.brand} kapsamındaki fiyat listesinin tamamı bu dosyanın ${e.totalRows.toLocaleString('tr-TR')} satırıyla değiştirilecek.`
           :`The complete price list for ${e.supplier} / ${e.brand} will be replaced by the ${e.totalRows.toLocaleString('en-US')} rows in this file.`}</p>
         <label style={{display:'flex',gap:8,alignItems:'flex-start'}}><input type="checkbox" checked={p.confirmed} disabled={!ready||p.busy||p.loading} onChange={event=>p.onConfirm(event.target.checked)}/>
@@ -93,7 +109,7 @@ export function SupplierReleaseActionView(p:ViewProps) {
         :(tr?'İnceleme gerekli; yayınlanmadı.':'Review required; not published.');
       return <div key={kind} role="status" className="list-stack"><strong>{label}: {status}</strong>
         <details><summary>{tr?'Teknik ayrıntılar':'Technical details'}</summary><span className="operations-subtle">{tr?'İşlem kimliği':'Decision ID'}: {r.command.decisionId}</span></details>
-        {unresolved(r)?<Button variant="secondary" disabled={p.busy||p.loading||!e||Boolean(p.error)} onClick={()=>p.onRetry(kind)}>
+        {!cancelled&&unresolved(r)?<Button variant="secondary" disabled={p.busy||p.loading||!e||Boolean(p.error)} onClick={()=>p.onRetry(kind)}>
           {tr?'Aynı işlemin sonucunu kontrol et':'Check the same decision'}
         </Button>:null}
       </div>;
@@ -104,6 +120,7 @@ export function SupplierReleaseActionView(p:ViewProps) {
 export function SupplierReleaseActionPanel({releaseId,tr,onChanged}:{releaseId:string;tr:boolean;onChanged?:()=>void}) {
   const [evidence,setEvidence]=useState<ReleaseActionEvidence|null>(null),[records,setRecords]=useState<Records>({review:null,publish:null});
   const [error,setError]=useState<string|null>(null),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false);
+  const [cancelling,setCancelling]=useState(false);
   const [confirmed,setConfirmed]=useState(false),[reason,setReason]=useState<ReviewReason>('comparison_repaired');
   const alive=useRef(true),serial=useRef(0),busyRef=useRef(false),evidenceRef=useRef<ReleaseActionEvidence|null>(null),onChangedRef=useRef(onChanged);
   onChangedRef.current=onChanged;
@@ -114,7 +131,7 @@ export function SupplierReleaseActionPanel({releaseId,tr,onChanged}:{releaseId:s
       const fresh=await supplierReleaseActionsClient.evidence(releaseId);
       if(!alive.current||version!==serial.current)return null;
       const scope=actionScope(fresh,window.location.origin),next:Records={review:null,publish:null};
-      let changed=false;
+      let changed=evidenceRef.current?.status!=='cancelled'&&fresh.status==='cancelled';
       for(const kind of ['review','publish'] as const) {
         const saved=readDurableAction(storage(),scope,kind);
         next[kind]=saved?reconcileDurableAction(storage(),saved,fresh):null;
@@ -175,7 +192,45 @@ export function SupplierReleaseActionPanel({releaseId,tr,onChanged}:{releaseId:s
     }catch(err){if(alive.current)setError(err instanceof Error?err.message:'ACTION_REQUEST_FAILED');}
     finally{busyRef.current=false;if(alive.current)setBusy(false);}
   }
-  return <SupplierReleaseActionView tr={tr} evidence={evidence} records={records} error={error} loading={loading} busy={busy}
+  async function cancelUpload() {
+    const before=evidenceRef.current;
+    if(busyRef.current||loading||error||!before?.canCancel||before.status!=='validated'||before.isCurrent
+      ||unresolved(records.review)||unresolved(records.publish)
+      ||[before.reviewOperation,before.publishOperation].some(op=>op&&['queued','running'].includes(op.status)))return;
+    const target=`${before.supplier} / ${before.brand}`;
+    const file=before.sourceFileName;
+    const message=tr
+      ?(file?`"${file}" dosyasının ${target} yüklemesi iptal edilsin mi?`:`${target} için ${before.totalRows.toLocaleString('tr-TR')} satırlık yükleme iptal edilsin mi?`)
+      :(file?`Cancel the upload of "${file}" to ${target}?`:`Cancel the ${before.totalRows.toLocaleString('en-US')}-row upload to ${target}?`);
+    if(!window.confirm(message))return;
+
+    busyRef.current=true;
+    setBusy(true);
+    setCancelling(true);
+    setConfirmed(false);
+    setError(null);
+    try {
+      const receipt=await supplierReleaseActionsClient.cancel(actionScope(before,window.location.origin),before.reviewRevision);
+      if(alive.current){
+        const cancelled={...before,status:receipt.status,errorCode:SUPPLIER_UPLOAD_CANCELLED,canCancel:false,canReview:false,canPublish:false};
+        evidenceRef.current=cancelled;
+        setEvidence(cancelled);
+      }
+      onChangedRef.current?.();
+    }catch(err){
+      if(!alive.current)return;
+      const fresh=await load();
+      if(alive.current&&fresh?.status!=='cancelled'){
+        setError(err instanceof SupplierReleaseActionError
+          ?(err.outcome==='unknown'?'ACTION_CANCEL_OUTCOME_UNKNOWN':err.code)
+          :'ACTION_CANCEL_FAILED');
+      }
+    }finally{
+      busyRef.current=false;
+      if(alive.current){setBusy(false);setCancelling(false);}
+    }
+  }
+  return <SupplierReleaseActionView tr={tr} evidence={evidence} records={records} error={error} loading={loading} busy={busy} cancelling={cancelling}
     confirmed={confirmed} reason={reason} onConfirm={setConfirmed} onReason={setReason} onRefresh={()=>void load()}
-    onReview={()=>void act('review')} onApproveOverlap={()=>void act('review',false,'cross_brand_overlap_accepted')} onPublish={()=>void act('publish')} onRetry={kind=>void act(kind,true)}/>;
+    onReview={()=>void act('review')} onApproveOverlap={()=>void act('review',false,'cross_brand_overlap_accepted')} onPublish={()=>void act('publish')} onCancel={()=>void cancelUpload()} onRetry={kind=>void act(kind,true)}/>;
 }

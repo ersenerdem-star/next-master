@@ -11,6 +11,7 @@ import { createFoundationTestDb, seedFoundationTestScope } from './fixtures/pric
 const foundation = await readFile(new URL('../../supabase/migrations/20261014110452_price_engine_production_foundation_bootstrap.sql',import.meta.url),'utf8');
 const publication = await readFile(new URL('../../supabase/migrations/20261014110614_supplier_price_production_publication_decision.sql',import.meta.url),'utf8');
 const migration = await readFile(new URL('../../supabase/migrations/20261014162139_supplier_admin_release_action_queue.sql',import.meta.url),'utf8');
+const cancelMigration = await readFile(new URL('../../supabase/migrations/20261209140021_supplier_verified_release_cancel.sql',import.meta.url),'utf8');
 const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 const org=id(1),supplier=id(3),brand=id(5),actor=id(7),authSession=id(8),owner=id(50);
 const staging='kaxsqafdevabkxofwdod',production='zjgueqijumzlfioihnkt';
@@ -38,8 +39,8 @@ async function seed(db,n,{held=true,rows=2,prefix=`CODE${n}`,revision=0}={}) {
   [release,org,supplier,brand,rows,revision,path,hash,audit,held?'BRAND_IDENTITY_COMPARISON_PENDING':null,actor]);
   await db.query(`INSERT INTO public.supplier_price_release_rows(release_id,source_row_number,normalized_code,product_code,buy_price,currency,valid_from,row_status)
     SELECT $1,i,$2||i::text,$2||i::text,12.34,'EUR',current_date,'accepted' FROM generate_series(1,$3::int)i`,[release,prefix,rows]);
-  await db.query(`INSERT INTO public.supplier_price_upload_sessions(id,organization_id,release_id,idempotency_key,storage_object_path,file_name,content_type,total_bytes,uploaded_bytes,status,created_by,expires_at)
-    VALUES($1,$2,$3,$4,$5,'source.csv','text/csv',100,100,'uploaded',$6,now()+interval '1 day')`,[id(n+1000),org,release,`fixture-${n}`,path,actor]);
+  await db.query(`INSERT INTO public.supplier_price_upload_sessions(id,organization_id,release_id,idempotency_key,storage_object_path,file_name,content_type,total_bytes,uploaded_bytes,status,created_by,expires_at,checksum_sha256)
+    VALUES($1,$2,$3,$4,$5,'source.csv','text/csv',100,100,'uploaded',$6,now()+interval '1 day',$7)`,[id(n+1000),org,release,`fixture-${n}`,path,actor,hash]);
   await db.query(`INSERT INTO storage.objects(id,bucket_id,name,version,updated_at,metadata) VALUES($1,'supplier-price-imports',$2,'object-v1',now(),'{"size":100}')`,[id(n+2000),path]);
   await db.query(`INSERT INTO supplier_price_ingestion_internal.handoffs(id,session_id,release_id,organization_id,storage_bucket,source_path,source_sha256,source_bytes,total_rows,object_id,object_version,object_updated_at,workflow_id,status,enqueued_at)
     SELECT $1,$2,$3,$4,o.bucket_id,o.name,$5,100,$6,o.id,o.version,o.updated_at,$7,'enqueued',now() FROM storage.objects o WHERE id=$8`,
@@ -56,6 +57,9 @@ async function reviewRequest(db,release,decision=id(30),target=staging,action='r
   return {releaseId:release,decisionId:decision,action,reason:action==='recheck'?'comparison_repaired':'wrong_brand_file',expectedRevision:e.reviewRevision,expectedStatus:e.status,expectedError:e.errorCode,expectedAudit:e.brandIdentityAudit};
 }
 const publishRequest=(release,decision=id(31),revision=0,previous=null)=>({releaseId:release,decisionId:decision,expectedReviewRevision:revision,expectedPreviousPublicationId:previous});
+const cancellationEvidence=(db,release)=>rpc(db,'get_supplier_release_action_evidence_with_cancel',[...auth(),release]);
+const cancelUpload=(db,release,revision=0)=>rpc(db,'cancel_supplier_release_upload',[...auth(),release,revision]);
+
 async function state(db) {
   return (await admin(db,`SELECT jsonb_build_object('releases',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM supplier_price_releases r),
     'publications',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY id),'[]') FROM supplier_price_publications p),
@@ -125,6 +129,78 @@ test('actual full review then guarded staging publication, replay and pointer su
   assert.equal((await evidence(db,release)).publishOperation.receipt.isCurrent,false);
   assert.equal((await state(db)).pointers[0].publication_id,next.publicationId);
   await admin(db,'SELECT 1'); await assert.rejects(db.query('DELETE FROM supplier_price_ingestion_internal.admin_staging_publication_decisions'),/ACTION_IMMUTABLE/);
+});
+
+test('validated upload cancellation preserves active prices and its verified source with one receipt',async t=>{
+  const db=await fixture(t);
+  await db.exec(cancelMigration);
+  const active=await seed(db,10,{held:false});
+  await enqueue(db,publishRequest(active),'publish');
+  await claim(db);
+  const publication=await execute(db,id(31));
+  const validated=await seed(db,11,{held:false,revision:2});
+  const prior=await state(db);
+  assert.deepEqual(await cancellationEvidence(db,validated),{
+    ...await evidence(db,validated),canCancel:true,sourceFileName:'source.csv'
+  });
+  assert.equal((await cancellationEvidence(db,active)).canCancel,false);
+  await assert.rejects(cancelUpload(db,active),/ACTION_STATE_DENIED/);
+  await assert.rejects(cancelUpload(db,validated,1),/ACTION_STALE_EVIDENCE/);
+  await assert.rejects(cancelUpload(db,id(999)),/ACTION_SCOPE_DENIED/);
+  await assert.rejects(rpc(db,'cancel_supplier_release_upload',[staging,actor,id(2),authSession,iat,exp,validated,2]),/ACTION_ACTOR_DENIED/);
+  for(const role of ['anon','authenticated']){
+    await db.exec(`RESET ROLE; SET ROLE ${role}; SELECT set_config('request.jwt.claim.role','service_role',false)`);
+    await assert.rejects(db.query('SELECT public.cancel_supplier_release_upload($1,$2,$3,$4,$5,$6,$7,$8)',[...auth(),validated,2]),/permission denied/);
+    await assert.rejects(db.query('SELECT public.get_supplier_release_action_evidence_with_cancel($1,$2,$3,$4,$5,$6,$7)',[...auth(),validated]),/permission denied/);
+  }
+  await db.exec('RESET ROLE');
+  const sourceSnapshot=async()=>{
+    const result=await admin(db,`SELECT jsonb_build_object(
+      'rows',(SELECT jsonb_agg(to_jsonb(rr) ORDER BY source_row_number) FROM supplier_price_release_rows rr WHERE release_id=$1),
+      'upload',(SELECT to_jsonb(u) FROM supplier_price_upload_sessions u WHERE release_id=$1),
+      'handoff',(SELECT to_jsonb(h) FROM supplier_price_ingestion_internal.handoffs h WHERE release_id=$1)
+    ) value`,[validated]);
+    return result.rows[0].value;
+  };
+  const beforeSource=await sourceSnapshot();
+  const receipt={releaseId:validated,status:'cancelled'};
+  assert.deepEqual(await cancelUpload(db,validated,2),receipt);
+  assert.deepEqual(await cancelUpload(db,validated,2),receipt);
+  const afterEvidence=await cancellationEvidence(db,validated);
+  assert.equal(afterEvidence.canCancel,false);
+  assert.equal(afterEvidence.canPublish,false);
+  assert.equal(afterEvidence.sourceFileName,'source.csv');
+  assert.equal(afterEvidence.reviewRevision,3);
+  assert.equal(afterEvidence.errorCode,'ACTION_UPLOAD_CANCELLED');
+  await assert.rejects(enqueue(db,publishRequest(validated,id(32),3,publication.publicationId),'publish'),/ACTION_STATE_DENIED/);
+  const after=await state(db);
+  assert.deepEqual(await sourceSnapshot(),beforeSource);
+  assert.deepEqual(after.pointers,prior.pointers);
+  assert.deepEqual(after.publications,prior.publications);
+  assert.deepEqual(after.actions,prior.actions);
+  const events=after.events.filter(event=>event.event_type==='release_upload_cancelled');
+  assert.equal(events.length,1);
+  assert.match(events[0].error_message,new RegExp(actor));
+});
+
+test('queued publication and running review both preclude cancellation',async t=>{
+  const db=await fixture(t);
+  await db.exec(cancelMigration);
+  const publicationRelease=await seed(db,10,{held:false});
+  await enqueue(db,publishRequest(publicationRelease),'publish');
+  assert.equal((await cancellationEvidence(db,publicationRelease)).canCancel,false);
+  await assert.rejects(cancelUpload(db,publicationRelease),/ACTION_STATE_DENIED/);
+  await claim(db);
+  assert.equal((await execute(db,id(31))).status,'published');
+
+  const reviewRelease=await seed(db,11);
+  const request=await reviewRequest(db,reviewRelease);
+  await enqueue(db,request);
+  await claim(db);
+  assert.equal((await cancellationEvidence(db,reviewRelease)).canCancel,false);
+  await assert.rejects(cancelUpload(db,reviewRelease),/ACTION_STATE_DENIED/);
+  assert.equal((await execute(db,id(30))).status,'rechecked_clear');
+  assert.equal((await cancellationEvidence(db,reviewRelease)).canCancel,true);
 });
 
 test('production queue invokes original publisher and cannot bypass its separate closed publication control',async t=>{
@@ -281,6 +357,42 @@ test('isolated PostgreSQL17 concurrent worker fencing and discarded commit reply
     assert.equal((await claim(peer,staging,id(52))).decision_id,id(32));await assert.rejects(execute(db,id(32)),/ACTION_STALE_LEASE/);
     assert.equal((await execute(peer,id(32),staging,id(52))).reviewRevision,1);
     s=await state(db);assert.equal(s.reviewDecisions.length,2);assert.equal(s.actions.find(a=>a.decision_id===id(32)).attempt,2);
+    // Force both lock orders with a request still in-flight on the second connection.
+    await admin(db,cancelMigration);
+    const priorPublication=published.publicationId;
+    const cancelledRelease=await seed(db,12,{held:false});
+    const losesToCancel=publishRequest(cancelledRelease,id(33),0,priorPublication);
+    const waitForPeerLock=async()=>{
+      for(let n=0;n<40;n++) {
+        const {rows}=await db.query('SELECT cardinality(pg_blocking_pids($1)) AS blocked',[peer.processID]);
+        if(rows[0].blocked>0)return;
+        await delay(25);
+      }
+      assert.fail('the waiting request must actually overlap the uncommitted transaction');
+    };
+
+    await db.exec('BEGIN');
+    assert.equal((await cancelUpload(db,cancelledRelease)).status,'cancelled');
+    const blockedEnqueue=enqueue(peer,losesToCancel,'publish').catch(error=>error);
+    await waitForPeerLock();
+    await db.exec('COMMIT');
+    assert.match((await blockedEnqueue).message,/ACTION_STATE_DENIED/);
+    assert.deepEqual(await cancelUpload(db,cancelledRelease),{releaseId:cancelledRelease,status:'cancelled'});
+
+    const queuedRelease=await seed(db,13,{held:false});
+    await db.exec('BEGIN');
+    assert.equal((await enqueue(db,publishRequest(queuedRelease,id(34),0,priorPublication),'publish')).status,'queued');
+    const blockedCancel=cancelUpload(peer,queuedRelease).catch(error=>error);
+    await waitForPeerLock();
+    await db.exec('COMMIT');
+    assert.match((await blockedCancel).message,/ACTION_STATE_DENIED/);
+    assert.equal((await cancellationEvidence(db,queuedRelease)).canCancel,false);
+    s=await state(db);
+    assert.equal(s.publications.length,1);
+    assert.equal(s.pointers[0].publication_id,priorPublication);
+    assert.equal(s.events.filter(event=>event.event_type==='release_upload_cancelled').length,1);
+    assert.equal(s.actions.filter(action=>[id(33),id(34)].includes(action.decision_id)).length,1);
+
     t.diagnostic(JSON.stringify({postgres:17,cpu:0.5,memoryMiB:1024,queueClaimSkipLocked:true,concurrentExecutionLockTimeout:'55P03',
       discardedReviewCommitReplyReconciled:true,discardedPublishCommitReplyReconciled:true,publicationCount:1,
       reviewRevisionPerRelease:1,rolledBackExecutionReclaimed:true,remoteAccess:false}));

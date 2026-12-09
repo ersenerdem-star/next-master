@@ -131,7 +131,7 @@ export function SuppliersPage() {
     && historicalUpload.supplierId === importSupplierId && historicalUpload.brand === importBrand
     && historicalUpload.sourceDate === uploadSourceDate ? historicalUpload : null;
   const [csvReport,setCsvReport]=useState<SupplierCsvReport|null>(null);
-  const verifiedUploadComplete = verifiedUploadEnabled && verifiedProgress?.phase === "verified";
+  const verifiedUploadComplete = verifiedUploadEnabled && (verifiedProgress?.phase === "verified" || verifiedProgress?.phase === "cancelled");
   useEffect(() => () => uploadController.current?.abort(), []);
   const [savingManualPrice, setSavingManualPrice] = useState(false);
   const [resolvingCatalogMatch, setResolvingCatalogMatch] = useState(false);

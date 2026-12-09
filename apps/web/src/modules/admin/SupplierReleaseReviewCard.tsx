@@ -27,8 +27,8 @@ export function SupplierReleaseIssues({rows,tr,loading,error,next,onLoadMore}:{r
 }
 export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEnabled=false,onChanged,initialExpanded=false}:{rows:ReleaseReviewRow[];tr:boolean;onDetails:(message:string)=>void;onIssues?:(row:ReleaseReviewRow)=>void;actionsEnabled?:boolean;onChanged?:()=>void;initialExpanded?:boolean}) {
   const [expanded,setExpanded]=useState<string|null>(initialExpanded?rows[0]?.id||null:null);
-  const labels=tr ? {staged:'Dosya işlendi — yayın öncesi kontrol bekliyor',processing_interrupted:'İşlem durdu — operasyon kontrolü gerekiyor',rejected:'Dosya reddedildi — yayınlanmadı',review_required:'İnceleme gerekli — yayın durduruldu',inactive:'Aktif değil',active:'Güncel aktif sürüm',previous_publication:'Önceki yayın — güncel değil',unverified:'Kontrol doğrulanmadı',awaiting_publication:'Doğrulandı — henüz yayınlanmadı',processing:'İşleniyor'}
-    : {staged:'File processed — pre-publication review pending',processing_interrupted:'Processing stopped — operational review needed',rejected:'Source rejected — not published',review_required:'Review required — publication held',inactive:'Not active',active:'Current active release',previous_publication:'Previous publication — not current',unverified:'Check not verified',awaiting_publication:'Validated — not yet published',processing:'Processing'};
+  const labels=tr ? {staged:'Dosya işlendi — yayın öncesi kontrol bekliyor',processing_interrupted:'İşlem durdu — operasyon kontrolü gerekiyor',rejected:'Dosya reddedildi — yayınlanmadı',review_required:'İnceleme gerekli — yayın durduruldu',inactive:'Aktif değil',cancelled:'Yükleme iptal edildi',active:'Güncel aktif sürüm',previous_publication:'Önceki yayın — güncel değil',unverified:'Kontrol doğrulanmadı',awaiting_publication:'Doğrulandı — henüz yayınlanmadı',processing:'İşleniyor'}
+    : {staged:'File processed — pre-publication review pending',processing_interrupted:'Processing stopped — operational review needed',rejected:'Source rejected — not published',review_required:'Review required — publication held',inactive:'Not active',cancelled:'Upload cancelled',active:'Current active release',previous_publication:'Previous publication — not current',unverified:'Check not verified',awaiting_publication:'Validated — not yet published',processing:'Processing'};
   return <div className="list-stack">{rows.map(row=>{
     const state=releaseReviewState(row);
     const visibleBrands=row.audit?.brands.filter(b=>row.audit?.reviewThresholdPercent!==undefined
@@ -44,8 +44,8 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
         {tr ? `Kabul: ${row.acceptedRows.toLocaleString('tr-TR')} · Çakışma: ${(row.conflictRows||0).toLocaleString('tr-TR')} · Reddedilen: ${(row.rejectedRows||0).toLocaleString('tr-TR')} · Uyarı: ${(row.warningRows||0).toLocaleString('tr-TR')}`
           : `Accepted: ${row.acceptedRows.toLocaleString('en-US')} · Conflicts: ${(row.conflictRows||0).toLocaleString('en-US')} · Rejected: ${(row.rejectedRows||0).toLocaleString('en-US')} · Warnings: ${(row.warningRows||0).toLocaleString('en-US')}`}
       </div> : null}
-      {!row.audit?.checked && state!=='processing_interrupted' && state!=='previous_publication' ? <span>{tr?'Marka karşılaştırması henüz doğrulanmadı.':'Brand comparison has not yet been verified.'}</span> : null}
-      {row.errorCode ? <strong className="error-text">{row.errorCode}</strong> : null}
+      {!row.audit?.checked && state!=='processing_interrupted' && state!=='previous_publication' && state!=='cancelled' ? <span>{tr?'Marka karşılaştırması henüz doğrulanmadı.':'Brand comparison has not yet been verified.'}</span> : null}
+      {row.errorCode && state!=='cancelled' ? <strong className="error-text">{row.errorCode}</strong> : null}
       {row.audit?.overlapApproved?<p role="status">{tr?'Marka örtüşmesi bu dosya için süper yönetici tarafından onaylandı.':'Brand overlap was approved by a super administrator for this file.'}</p>:null}
       {row.errorMessage || visibleBrands.length || row.audit?.historicalBrands?.length ? <details className="supplier-release-technical-details">
         <summary>{tr?'Teknik ayrıntılar':'Technical details'}</summary>
@@ -63,7 +63,8 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
       {state==='review_required' || state==='unverified' ? <Button variant="secondary" onClick={()=>onDetails(releaseReviewMessage(row,tr))}>{tr?'Uyarıyı aç':'Show warning'}</Button> : null}
       {onIssues && ((row.rejectedRows||0)>0 || (row.conflictRows||0)>0 || (row.warningRows||0)>0) ? <Button variant="secondary" onClick={()=>onIssues(row)}>{tr?'Sorunlu satırları göster':'Show problematic rows'}</Button> : null}
       {actionsEnabled?<Button variant="secondary" aria-expanded={expanded===row.id} onClick={()=>setExpanded(expanded===row.id?null:row.id)}>
-        {expanded===row.id?(tr?'İncelemeyi kapat':'Close review'):(state==='active'||state==='previous_publication'?(tr?'Yayın ayrıntıları':'Publication details'):(tr?'İncele ve yayınla':'Review and publish'))}
+        {expanded===row.id?(tr?'İncelemeyi kapat':'Close review'):(state==='active'||state==='previous_publication'?(tr?'Yayın ayrıntıları':'Publication details')
+          :state==='cancelled'?(tr?'Yükleme ayrıntıları':'Upload details'):(tr?'İncele ve yayınla':'Review and publish'))}
       </Button>:null}
       {actionsEnabled&&expanded===row.id?<><SupplierReleaseActionPanel releaseId={row.id} tr={tr} onChanged={onChanged}/><SupplierCatalogEnrichmentStatus releaseId={row.id} tr={tr}/></>:null}
     </article>;

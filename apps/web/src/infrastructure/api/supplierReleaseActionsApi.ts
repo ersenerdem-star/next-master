@@ -1,4 +1,4 @@
-import {parseActionReceipt,parseReleaseActionEvidence,releaseActionsTargetEnabled,type DurableAction} from '../../shared/supplierReleaseActions';
+import {parseActionReceipt,parseReleaseActionEvidence,releaseActionsTargetEnabled,type ActionScope,type CancelCommand,type DurableAction} from '../../shared/supplierReleaseActions';
 
 export class SupplierReleaseActionError extends Error {
   constructor(public code:string,public outcome:'unknown'|'not_submitted'='not_submitted') {super(code);this.name='SupplierReleaseActionError';}
@@ -9,6 +9,7 @@ export function supplierReleaseActionsEnabled() {
     productionEnabled:env.VITE_SUPPLIER_PRICE_RELEASE_ACTIONS_PRODUCTION_ENABLED,productionTarget:env.VITE_NM_PRODUCTION_TARGET,
     supabaseUrl:env.VITE_SUPABASE_URL,origin:typeof window==='undefined'?undefined:window.location.origin});
 }
+type ReleaseMutation={scope:ActionScope; command:DurableAction['command']|CancelCommand};
 type ClientDependencies={
   enabled:()=>boolean; origin:()=>string;
   getAuth:()=>Promise<{token:string;actorId:string}>;
@@ -17,7 +18,7 @@ type ClientDependencies={
 const safeCode=(v:unknown,fallback:string)=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,159}$/.test(v)?v:fallback;
 
 export function createSupplierReleaseActionsClient(deps:ClientDependencies) {
-  async function request(path:string,options:{signal?:AbortSignal;action?:DurableAction}={}) {
+  async function request(path:string,options:{signal?:AbortSignal;action?:ReleaseMutation}={}) {
     if(!deps.enabled())throw new SupplierReleaseActionError('RELEASE_ACTIONS_NOT_ENABLED');
     let auth:{token:string;actorId:string};
     try{auth=await deps.getAuth();}catch{throw new SupplierReleaseActionError('ACTION_AUTH_REQUIRED');}
@@ -53,6 +54,14 @@ export function createSupplierReleaseActionsClient(deps:ClientDependencies) {
         if(evidence.actorId!==actorId)throw new Error('ACTION_ACTOR_CHANGED');
         return evidence;
       }catch{throw new SupplierReleaseActionError('ACTION_EVIDENCE_INVALID');}
+    },
+    async cancel(scope:ActionScope,expectedReviewRevision:number,signal?:AbortSignal) {
+      const command:CancelCommand={releaseId:scope.releaseId,expectedReviewRevision};
+      const {data}=await request('/api/supplier-price-release-cancel',{action:{scope,command},signal});
+      const receipt=data as {releaseId?:unknown;status?:unknown}|null;
+      if(!receipt||receipt.releaseId!==scope.releaseId||receipt.status!=='cancelled')
+        throw new SupplierReleaseActionError('ACTION_OUTCOME_UNKNOWN','unknown');
+      return {releaseId:scope.releaseId,status:'cancelled' as const};
     },
     async submit(action:DurableAction,signal?:AbortSignal) {
       const {data}=await request(`/api/supplier-price-release-${action.kind}`,{action,signal});

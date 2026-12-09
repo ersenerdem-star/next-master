@@ -1,5 +1,5 @@
 // Read-only, whitelisted evidence. Never infer publication from "validated".
-import {SUPPLIER_PROCESSING_INTERRUPTED} from './supplierUploadProtocol';
+import {SUPPLIER_PROCESSING_INTERRUPTED,SUPPLIER_UPLOAD_CANCELLED} from './supplierUploadProtocol';
 export type ReleaseAudit = {
   checked: boolean; reviewRequired: boolean; totalCodes: number;
   reviewThresholdPercent?: number;
@@ -78,6 +78,7 @@ export function parseReleaseAudit(value:unknown,brandId:string): ReleaseAudit | 
 }
 export function releaseReviewState(row:ReleaseReviewRow) {
   if (row.status==='cancelled' && row.errorCode==='REVIEW_REJECTED') return 'rejected';
+  if (row.status==='cancelled' && row.errorCode===SUPPLIER_UPLOAD_CANCELLED) return 'cancelled';
   if (row.errorCode===SUPPLIER_PROCESSING_INTERRUPTED && !row.audit?.reviewRequired) return 'processing_interrupted';
   if (row.errorCode || row.audit?.reviewRequired) return 'review_required';
   if (['failed','cancelled','superseded','archived'].includes(row.status)) return 'inactive';
