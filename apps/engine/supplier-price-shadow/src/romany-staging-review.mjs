@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, openAsBlob } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const origin = 'https://kaxsqafdevabkxofwdod.supabase.co';
@@ -36,6 +36,7 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1') return null;
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
+  const confirmedFullLists = new Set((env.ROMANY_CONFIRMED_FULL_LIST_SHA256 ?? '').split(/[\s,]+/).filter(value => sha.test(value)));
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   const headers = { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
 
@@ -65,13 +66,19 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
         const snapshot = join(root, current.sha256);
         const receipt = await readJson(join(snapshot, 'receipt.json'));
         const reviewFile = join(snapshot, 'staging-review.json');
-        if (!receipt || receipt.brand !== target.name || receipt.sha256 !== current.sha256 || await readJson(reviewFile)) continue;
+        if (!receipt || receipt.brand !== target.name || receipt.sha256 !== current.sha256) continue;
+        const previous = await readJson(reviewFile);
+        const confirmedFullList = confirmedFullLists.has(current.sha256);
+        const reconsider = previous?.reason === 'full_list_unconfirmed' && confirmedFullList;
+        if (previous && !reconsider) continue;
         const known = previouslyReviewed.get(current.sha256);
         let review;
         if (known) {
           review = { status: 'already_reviewed_in_staging', releaseId: known, published: false };
         } else if (receipt.requiresReview || !receipt.candidateRows) {
           review = { status: 'held_for_source_review', published: false };
+        } else if (!confirmedFullList) {
+          review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
         } else {
           const path = join(snapshot, 'review', 'candidate.csv');
           const file = await openAsBlob(path, { type: 'text/csv' });
@@ -112,7 +119,13 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
           if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
           review = { status: queued.status, releaseId: session.release_id, published: false };
         }
-        await writeFile(reviewFile, JSON.stringify(review), { mode: 0o600, flag: 'wx' });
+        if (reconsider) {
+          const updatedReview = join(snapshot, 'staging-review.pending.json');
+          await writeFile(updatedReview, JSON.stringify(review), { mode: 0o600 });
+          await rename(updatedReview, reviewFile);
+        } else {
+          await writeFile(reviewFile, JSON.stringify(review), { mode: 0o600, flag: 'wx' });
+        }
         console.log(JSON.stringify({ stage: 'romany-staging-review', brand: target.name, ...review }));
       } catch (error) {
         const code = /^ROMANY_REVIEW_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_REVIEW_FAILED';

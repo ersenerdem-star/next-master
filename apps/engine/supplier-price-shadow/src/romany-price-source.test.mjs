@@ -154,8 +154,15 @@ test('a new complete candidate uses verified staging intake and stops at the que
     ['/auth/v1/verify', { access_token: `test.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test` }],
     ['/rest/v1/rpc/request_supplier_price_upload_verification', { status: 'queued', release_id: release, published: false }],
   ]);
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test' };
+  const unconfirmed = romanyStagingReview(env, async () => assert.fail('Unconfirmed list reached staging intake'));
+  await unconfirmed(directory, new AbortController().signal);
+  assert.deepEqual(JSON.parse(await readFile(join(snapshot, 'staging-review.json'), 'utf8')), {
+    status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false,
+  });
+
   const requests = [];
-  const run = romanyStagingReview({ ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test' }, async (url, options) => {
+  const run = romanyStagingReview({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: checksum }, async (url, options) => {
     const target = new URL(url);
     assert.equal(target.origin, origin);
     assert.equal(options.redirect, 'error');
