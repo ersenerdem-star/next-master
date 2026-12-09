@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, openAsBlob } from 'node:fs';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { baselineDate, prepareRomanyImpact } from './romany-price-impact.mjs';
@@ -35,7 +35,7 @@ async function hashFile(path) {
   return digest.digest('hex');
 }
 
-export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false } = {}) {
+export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1') return null;
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
@@ -119,6 +119,84 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     }
   }
 
+  async function reviewSnapshot(root, slug, target, fileSha, baselines, signal) {
+    const snapshot = join(root, fileSha);
+    const receipt = await readJson(join(snapshot, 'receipt.json'));
+    const reviewFile = join(snapshot, 'staging-review.json');
+    if (!receipt || receipt.brand !== target.name || receipt.sha256 !== fileSha) return;
+    const previous = await readJson(reviewFile);
+    const confirmedFullList = confirmedFullLists.has(fileSha) && !receipt.requiresReview;
+    const reconsider = previous?.status === 'held_for_source_review' &&
+      (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList));
+    if (previous && !reconsider) return;
+    const known = previouslyReviewed.get(fileSha);
+    let review;
+    if (known) {
+      review = { status: 'already_reviewed_in_staging', releaseId: known, published: false };
+    } else if (!receipt.candidateRows || (!automaticImpact && receipt.requiresReview)) {
+      review = { status: 'held_for_source_review', published: false };
+    } else if (!confirmedFullList && !automaticImpact) {
+      review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
+    } else {
+      const manifest = baselines?.get(slug);
+      if (syncBaselines && !manifest) throw Error('ROMANY_REVIEW_BASELINE_NOT_CURRENT');
+      const path = join(snapshot, 'review', 'candidate.csv');
+      if (verifyIdentity) await requireMatchingBaseline({ slug, path, receipt, manifest, signal });
+      const file = await openAsBlob(path, { type: 'text/csv' });
+      // Large candidates are retained for explicit review instead of retrying impossible uploads.
+      if (file.size > 50_000_000) throw Error('ROMANY_REVIEW_FILE_LIMIT');
+      const checksum = await hashFile(path);
+      const session = await rpc('start_supplier_price_verified_upload_session', {
+        input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
+        input_file_name: `Romany-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
+        input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
+          ? `romany-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
+        input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
+      }, signal);
+      if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
+          !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
+      const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
+      const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
+      const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
+      if (!upload.ok) {
+        const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
+        if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
+          throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
+        }
+      }
+      if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
+      const link = await request('/auth/v1/admin/generate_link', {
+        body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
+      });
+      if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
+      const { hashed_token: tokenHash } = await link.json();
+      const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
+      if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
+      const { access_token: token } = await auth.json();
+      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
+      const queued = await rpc('request_supplier_price_upload_verification', {
+        input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
+        input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
+      }, signal);
+      if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
+      review = { status: queued.status, releaseId: session.release_id, published: false };
+    }
+    if (reconsider) {
+      const updatedReview = join(snapshot, 'staging-review.pending.json');
+      await writeFile(updatedReview, JSON.stringify(review), { mode: 0o600 });
+      await rename(updatedReview, reviewFile);
+    } else {
+      await writeFile(reviewFile, JSON.stringify(review), { mode: 0o600, flag: 'wx' });
+    }
+    console.log(JSON.stringify({ stage: 'romany-staging-review', brand: target.name, ...review }));
+  }
+
+  function reportReviewError(brand, error) {
+    const code = /^ROMANY_REVIEW_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_REVIEW_FAILED';
+    console.log(JSON.stringify({ stage: 'romany-staging-review', brand, status: 'needs_attention', error: code, published: false }));
+  }
+
   return async (directory, signal) => {
     const baselines = syncBaselines && await syncBaselines(signal).catch(() => {
       console.log(JSON.stringify({ stage: 'romany-baseline', status: 'needs_attention', error: 'ROMANY_BASELINE_CONFIG_UNAVAILABLE', published: false }));
@@ -130,79 +208,22 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
         const root = join(directory, slug);
         const current = await readJson(join(root, 'latest.json'));
         if (!sha.test(current?.sha256 ?? '')) continue;
-        const snapshot = join(root, current.sha256);
-        const receipt = await readJson(join(snapshot, 'receipt.json'));
-        const reviewFile = join(snapshot, 'staging-review.json');
-        if (!receipt || receipt.brand !== target.name || receipt.sha256 !== current.sha256) continue;
-        const previous = await readJson(reviewFile);
-        const confirmedFullList = confirmedFullLists.has(current.sha256) && !receipt.requiresReview;
-        const reconsider = previous?.status === 'held_for_source_review' &&
-          (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList));
-        if (previous && !reconsider) continue;
-        const known = previouslyReviewed.get(current.sha256);
-        let review;
-        if (known) {
-          review = { status: 'already_reviewed_in_staging', releaseId: known, published: false };
-        } else if (!receipt.candidateRows || (!automaticImpact && receipt.requiresReview)) {
-          review = { status: 'held_for_source_review', published: false };
-        } else if (!confirmedFullList && !automaticImpact) {
-          review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
-        } else {
-          const manifest = baselines?.get(slug);
-          if (syncBaselines && !manifest) throw Error('ROMANY_REVIEW_BASELINE_NOT_CURRENT');
-          const path = join(snapshot, 'review', 'candidate.csv');
-          if (verifyIdentity) await requireMatchingBaseline({ slug, path, receipt, manifest, signal });
-          const file = await openAsBlob(path, { type: 'text/csv' });
-          // Large candidates are retained for explicit review instead of retrying impossible uploads.
-          if (file.size > 50_000_000) throw Error('ROMANY_REVIEW_FILE_LIMIT');
-          const checksum = await hashFile(path);
-          const session = await rpc('start_supplier_price_verified_upload_session', {
-            input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
-            input_file_name: `Romany-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
-            input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
-              ? `romany-source:${slug}:${current.sha256}:${checksum}` : `romany-source:${current.sha256}:${checksum}`,
-            input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
-          }, signal);
-          if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
-              !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
-          const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
-          const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
-          const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
-          if (!upload.ok) {
-            const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
-            if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
-              throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
-            }
+        const snapshots = new Set([current.sha256]);
+        if (retryArchived) {
+          for (const entry of await readdir(root, { withFileTypes: true })) {
+            if (entry.isDirectory() && sha.test(entry.name)) snapshots.add(entry.name);
           }
-          if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
-          const link = await request('/auth/v1/admin/generate_link', {
-            body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
-          });
-          if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
-          const { hashed_token: tokenHash } = await link.json();
-          const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
-          if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
-          const { access_token: token } = await auth.json();
-          const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-          if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
-          const queued = await rpc('request_supplier_price_upload_verification', {
-            input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
-            input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
-          }, signal);
-          if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
-          review = { status: queued.status, releaseId: session.release_id, published: false };
         }
-        if (reconsider) {
-          const updatedReview = join(snapshot, 'staging-review.pending.json');
-          await writeFile(updatedReview, JSON.stringify(review), { mode: 0o600 });
-          await rename(updatedReview, reviewFile);
-        } else {
-          await writeFile(reviewFile, JSON.stringify(review), { mode: 0o600, flag: 'wx' });
+        for (const fileSha of snapshots) {
+          signal.throwIfAborted();
+          try {
+            await reviewSnapshot(root, slug, target, fileSha, baselines, signal);
+          } catch (error) {
+            reportReviewError(target.name, error);
+          }
         }
-        console.log(JSON.stringify({ stage: 'romany-staging-review', brand: target.name, ...review }));
       } catch (error) {
-        const code = /^ROMANY_REVIEW_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_REVIEW_FAILED';
-        console.log(JSON.stringify({ stage: 'romany-staging-review', brand: target.name, status: 'needs_attention', error: code, published: false }));
+        reportReviewError(target.name, error);
       }
     }
   };

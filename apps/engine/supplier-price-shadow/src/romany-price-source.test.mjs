@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
-import { collectRomanySources, romanySourceConfig } from './romany-webdav.mjs';
+import { collectRomanySources, romanyExpandedStagingWatch, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
+import { selectRomanyFolderSources } from './romany-folder.mjs';
+import { watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -128,6 +130,81 @@ test('the HTTP exception accepts only the approved Materom folder and app passwo
   assert.equal(requests.length, 3);
   assert.ok(requests.every(request => request.startsWith(url)));
   assert.ok(results.every(result => result.error === 'ROMANY_DOWNLOAD_HTTP_302'));
+});
+
+const folderXml = files => `<d:multistatus xmlns:d="DAV:">${files.map(([href, modified]) =>
+  `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:getlastmodified>${modified}</d:getlastmodified></d:prop></d:propstat></d:response>`).join('')}</d:multistatus>`;
+const fileDate = 'Wed, 02 Dec 2026 09:38:00 GMT';
+const updateDate = 'Thu, 03 Dec 2026 09:38:00 GMT';
+
+test('folder discovery selects current approved files and applies each shared workbook profile', () => {
+  const collection = new URL('https://supplier.example/remote.php/dav/files/reader/Share%20Folder/');
+  const path = collection.pathname;
+  const xml = folderXml([
+    [path + 'BOSCH_2026.xlsx', fileDate], [path + 'Bosch_2027.xlsx', updateDate],
+    [path + 'BOSCH_2027_PROMO.xlsx', updateDate], [path + 'other/BOSCH_2028.xlsx', updateDate],
+    ['https://other.example' + path + 'BOSCH_2028.xlsx', updateDate], [path + 'GATES_2026.xlsx', updateDate],
+    [path + 'FEBI%20BLUEPRINT_2026.xlsx', fileDate],
+  ]);
+  const sources = selectRomanyFolderSources(xml, collection, watchedRomanyBrandRecipes);
+  assert.equal(watchedRomanyBrandRecipes.length, 20);
+  assert.deepEqual(sources.map(({ slug, name }) => [slug, name]), [
+    ['bosch', 'Bosch_2027.xlsx'], ['febi', 'FEBI BLUEPRINT_2026.xlsx'], ['blue-print', 'FEBI BLUEPRINT_2026.xlsx'],
+  ]);
+  assert.deepEqual(sources[2].profile.brandValues, ['BLUE PRINT', 'BLUE PRINT CAR']);
+});
+
+test('expanded staging watch gives new versions to review and does not recreate identical content', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-watch-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co',
+    ROMANY_CONFIRMED_FULL_LIST_SHA256: 'f'.repeat(64) };
+  const collection = new URL('https://supplier.example/remote.php/dav/files/reader/Share%20Folder/');
+  const config = { directory, collection, authorization: 'test', sourceCalendar: new Intl.DateTimeFormat('en-CA') };
+  const signal = new AbortController().signal;
+  let fileName = 'BOSCH_2026.xlsx';
+  let contents = 'first';
+  let modified = fileDate;
+  let preparations = 0;
+  let reviews = 0;
+  let previousEtag;
+  const run = romanyExpandedStagingWatch(config, env, {
+    fetchSource: async (url, options) => {
+      if (options.method === 'PROPFIND') {
+        assert.equal(options.headers.depth, '1');
+        return new Response(folderXml([[collection.pathname + fileName, modified]]), { status: 207 });
+      }
+      previousEtag = options.headers['if-none-match'];
+      assert.equal(url.href, collection.href + fileName);
+      return new Response(contents, { headers: { 'last-modified': modified, etag: '"test"' } });
+    },
+    prepare: async (_file, { brand }) => {
+      preparations += 1;
+      return { brand, candidateRows: 5 };
+    },
+    reviewFactory: (settings, _fetch, options) => {
+      assert.equal(settings.ROMANY_CONFIRMED_FULL_LIST_SHA256, '');
+      assert.equal(settings.ROMANY_LIVE_BASELINE_ENABLED, '1');
+      assert.equal(options.reviewTargets.size, 20);
+      return async batchDirectory => {
+        assert.equal(batchDirectory, join(directory, 'brand-review-batch'));
+        reviews += 1;
+      };
+    },
+  });
+  assert.equal(romanyExpandedStagingWatch(config, { ...env, NM_PRODUCTION_TARGET: '1' }), null);
+  assert.equal((await run(signal))[0].status, 'prepared_for_review');
+  assert.equal((await run(signal))[0].status, 'unchanged');
+  assert.equal(previousEtag, '"test"');
+  fileName = 'BOSCH_2027.xlsx';
+  modified = updateDate;
+  contents = 'second';
+  assert.equal((await run(signal))[0].status, 'prepared_for_review');
+  assert.equal(previousEtag, undefined);
+  modified = fileDate;
+  assert.equal((await run(signal))[0].status, 'newer_candidate_retained');
+  assert.equal(preparations, 2);
+  assert.equal(reviews, 4);
 });
 
 test('staging review reuses validated sources and holds incomplete candidates without calling intake', async t => {

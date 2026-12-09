@@ -17,6 +17,8 @@ src/**
 !src/romany-baseline-sync.mjs
 !src/romany-brand-code.mjs
 !src/romany-brand-batch.mjs
+!src/romany-brand-profiles.mjs
+!src/romany-folder.mjs
 !src/romany-staging-review.mjs
 !src/romany-webdav.mjs
 !src/worker-service.mjs

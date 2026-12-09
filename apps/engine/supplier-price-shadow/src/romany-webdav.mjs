@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
+import { romanyBatchSupplier, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { discoverRomanyFolderSources } from './romany-folder.mjs';
 
 const sources = [
   { slug: 'nissens', brand: 'Nissens', name: 'NISSENS_2026.xlsx' },
@@ -62,11 +64,17 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const marker = join(directory, 'latest.json');
   const previous = await priorReceipt(marker);
+  const previousSource = source.sourceModified !== undefined && /^[a-f0-9]{64}$/.test(previous?.sha256 ?? '')
+    ? await priorReceipt(join(directory, previous.sha256, 'receipt.json'))
+    : null;
+  const previousModified = Date.parse(previous?.modifiedAt ?? previousSource?.modifiedAt ?? '');
+  if (source.sourceModified < previousModified) return { status: 'newer_candidate_retained', brand: source.brand };
+  const sameName = source.sourceModified === undefined || (previous?.fileName ?? previousSource?.fileName) === source.name;
   const response = await fetchFile(new URL(encodeURIComponent(source.name), config.collection), {
     headers: {
       authorization: config.authorization,
       'accept-encoding': 'identity',
-      ...(previous?.etag ? { 'if-none-match': previous.etag } : {}),
+      ...(sameName && previous?.etag ? { 'if-none-match': previous.etag } : {}),
     },
     redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
@@ -81,6 +89,10 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
   if (!Number.isFinite(modified) || (contentLength && (!/^\d+$/.test(contentLength) || Number(contentLength) > maxBytes))) {
     await response.body.cancel();
     throw Error('ROMANY_DOWNLOAD_METADATA_REQUIRED');
+  }
+  if (source.sourceModified !== undefined && modified < previousModified) {
+    await response.body.cancel();
+    return { status: 'newer_candidate_retained', brand: source.brand };
   }
   const etag = response.headers.get('etag');
   const free = await statfs(directory);
@@ -125,7 +137,8 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
     const pointerDirectory = await mkdtemp(join(directory, '.pointer-'));
     try {
       const next = join(pointerDirectory, 'latest.json');
-      await writeFile(next, JSON.stringify({ sha256, etag }), { mode: 0o600, flag: 'wx' });
+      await writeFile(next, JSON.stringify({ sha256, etag, fileName: source.name, modifiedAt: new Date(modified).toISOString() }),
+        { mode: 0o600, flag: 'wx' });
       await rename(next, marker);
     } finally {
       await rm(pointerDirectory, { recursive: true, force: true });
@@ -152,6 +165,31 @@ export async function collectRomanySources(config, {
   return results;
 }
 
+export function romanyExpandedStagingWatch(config, env, {
+  fetchSource = fetch, prepare = prepareRomanyWorkbook, reviewFactory = romanyStagingReview,
+} = {}) {
+  if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1' || env.SUPABASE_URL !== 'https://kaxsqafdevabkxofwdod.supabase.co' ||
+      env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') return null;
+  const batch = { ...config, directory: join(config.directory, 'brand-review-batch') };
+  const targets = new Map(watchedRomanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
+  const review = reviewFactory({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
+    ROMANY_LIVE_BASELINE_ENABLED: '1' }, fetchSource, { reviewTargets: targets, verifyIdentity: true, retryArchived: true });
+  return async signal => {
+    let discovered = [];
+    try {
+      discovered = await discoverRomanyFolderSources(batch, watchedRomanyBrandRecipes, signal, fetchSource);
+    } catch (error) {
+      const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
+      console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
+    }
+    const results = await collectRomanySources(batch, { fetchFile: fetchSource, prepare, signal, sourceList: discovered });
+    console.log(JSON.stringify({ stage: 'romany-expanded-download', configuredBrands: targets.size, foundBrands: discovered.length,
+      results: results.map(({ brand, status, error, candidateRows }) => ({ brand, status, error, candidateRows })), published: false }));
+    await review(batch.directory, signal);
+    return results;
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const controller = new AbortController();
   process.once('SIGTERM', () => controller.abort());
@@ -159,10 +197,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const config = romanySourceConfig(process.env);
     const stageReview = romanyStagingReview(process.env);
+    const expandedWatch = process.argv.includes('--watch') && romanyExpandedStagingWatch(config, process.env);
     do {
       const results = await collectRomanySources(config, { signal: controller.signal });
       console.log(JSON.stringify({ stage: 'romany-download', results, published: false }));
       if (stageReview) await stageReview(config.directory, controller.signal);
+      if (expandedWatch) await expandedWatch(controller.signal);
       if (!process.argv.includes('--watch')) {
         process.exitCode = Number(results.some(result => result.status === 'needs_attention'));
         break;
