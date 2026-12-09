@@ -79,8 +79,11 @@ async function write(stream, data) {
   if (!stream.write(data)) await once(stream, 'drain');
 }
 
-export async function prepareRomanyImpact({ slug, baseline, candidate, receipt, directory, signal, expectedBaseline = baselineRows[slug] }) {
-  const legacy = slug === 'nissens';
+export async function prepareRomanyImpact({
+  slug, baseline, candidate, receipt, directory, signal,
+  expectedBaseline = baselineRows[slug], baselineKind = slug === 'nissens' ? 'legacy' : 'published', comparedOn = baselineDate,
+}) {
+  const legacy = baselineKind === 'legacy';
   const paths = { differences: join(directory, 'differences.csv.gz'), manual: legacy ? join(directory, 'manual-review.csv.gz') : null };
   const differences = gzipFile(paths.differences, signal);
   const manual = paths.manual && gzipFile(paths.manual, signal);
@@ -118,7 +121,7 @@ export async function prepareRomanyImpact({ slug, baseline, candidate, receipt, 
     manual?.gzip.end();
     await Promise.all([differences.done, manual?.done]);
     return { paths, summary: {
-      compared_on: baselineDate, baseline_kind: legacy ? 'legacy' : 'published',
+      compared_on: comparedOn, baseline_kind: baselineKind,
       added_count: counts.added, removed_count: counts.removed, increased_count: counts.increased, decreased_count: counts.decreased,
       excluded_count: receipt.excludedRows ?? 0,
       uncertain_manual_count: uncertain, manual_review_required: uncertain > 0,

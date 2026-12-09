@@ -8,6 +8,7 @@ import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
+import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
 test('all sheets are scanned and competing prices retain both source locations', async t => {
@@ -201,7 +202,7 @@ test('a new Romany file is registered as a merge, keeps missing prices and saves
   let requestCount = 0;
   let files = 0;
   const run = romanyStagingReview({
-    ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test',
+    ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_LIVE_BASELINE_ENABLED: '0', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test',
   }, async (url, options) => {
     requestCount += 1;
     const { pathname } = new URL(url);
@@ -241,4 +242,52 @@ test('a new Romany file is registered as a merge, keeps missing prices and saves
   const firstCount = requestCount;
   await run(directory, new AbortController().signal);
   assert.equal(requestCount, firstCount);
+});
+
+test('production pointer changes refresh only that staging snapshot and incomplete snapshots remain inactive', async () => {
+  const snapshots = new Map();
+  const reads = [];
+  const writes = [];
+  const p1 = 'p-11111111-1111-4111-8111-111111111111';
+  const p2 = 'p-22222222-2222-4222-8222-222222222222';
+  const p3 = 'p-33333333-3333-4333-8333-333333333333';
+  const versions = { nissens: 'l-2026-12-09-2-3', mercedes: p1, vag: p1 };
+  let expireAfterRead = false;
+  const sync = createRomanyBaselineSync(async (path, options) => {
+    if (path.startsWith('/rest/')) return Response.json([{ reader_secret: 'a'.repeat(64), production_public_key: 'eyJtest' }]);
+    const id = path.match(/baselines\/live\/(.*)$/)[1];
+    if (options.method === 'GET') return snapshots.has(id) ? new Response(snapshots.get(id)) : new Response(null, { status: 404 });
+    const bytes = Buffer.from(await options.body.arrayBuffer());
+    snapshots.set(id, bytes);
+    writes.push(id);
+    return new Response(null, { status: 200 });
+  }, async (url, options) => {
+    assert.equal(new URL(url).origin, 'https://zjgueqijumzlfioihnkt.supabase.co');
+    assert.equal(options.headers['x-romany-baseline-key'], 'a'.repeat(64));
+    assert.equal(options.redirect, 'error');
+    const { input_source: slug, input_version: version, input_after_code: after } = JSON.parse(options.body);
+    reads.push([slug, version]);
+    if (!version) return Response.json({ version: versions[slug], rowCount: 2, date: '2026-12-09', kind: slug === 'nissens' ? 'legacy' : 'published' });
+    assert.equal(version, versions[slug]);
+    if (expireAfterRead && slug === 'vag') {
+      versions.vag = p3;
+      return Response.json([['012', '012', 123], ['023', '023', 234]]);
+    }
+    return Response.json(after ? [['023', '023', 234]] : [['012', '012', 123]]);
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await sync(signal)).size, 3);
+  assert.equal(writes.length, 6);
+  assert.equal(gunzipSync(snapshots.get(`vag/${p1}.tsv.gz`)).toString(), '012\t012\t123\n023\t023\t234\n');
+  writes.length = reads.length = 0;
+  assert.equal((await sync(signal)).size, 3);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(reads.map(([slug]) => slug), ['nissens', 'vag', 'mercedes']);
+  versions.vag = p2;
+  expireAfterRead = true;
+  assert.equal((await sync(signal)).has('vag'), false);
+  assert.equal(JSON.parse(snapshots.get('vag/manifest.json')).version, p1);
+  expireAfterRead = false;
+  assert.equal((await sync(signal)).get('vag').version, p3);
+  assert.equal(JSON.parse(snapshots.get('vag/manifest.json')).version, p3);
 });

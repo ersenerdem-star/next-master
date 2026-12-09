@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { baselineDate, prepareRomanyImpact } from './romany-price-impact.mjs';
+import { baselineObject, createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 
 const origin = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const org = 'b0000000-0000-4000-8000-000000000001';
@@ -40,6 +41,9 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
   const confirmedFullLists = new Set((env.ROMANY_CONFIRMED_FULL_LIST_SHA256 ?? '').split(/[\s,]+/).filter(value => sha.test(value)));
   const automaticImpact = env.ROMANY_AUTOMATIC_IMPACT_ENABLED !== '0';
+  const syncBaselines = automaticImpact && env.ROMANY_LIVE_BASELINE_ENABLED !== '0'
+    ? createRomanyBaselineSync(request, fetchRequest)
+    : null;
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   const headers = { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
 
@@ -59,7 +63,7 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
     return json;
   }
 
-  async function recordImpact({ slug, path, receipt, releaseId, confirmedFullList, signal }) {
+  async function recordImpact({ slug, path, receipt, releaseId, confirmedFullList, manifest, signal }) {
     const metadataPath = '/rest/v1/supplier_release_review_impacts';
     const existing = await request(`${metadataPath}?release_id=eq.${releaseId}&select=release_id`, { method: 'GET', signal });
     if (!existing.ok) throw Error(`ROMANY_REVIEW_IMPACT_${existing.status}`);
@@ -67,9 +71,13 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
     const dir = await mkdtemp(join(tmpdir(), 'romany-price-impact-'));
     try {
       const destination = 'supplier-release-review';
-      const baseline = await request(`/storage/v1/object/authenticated/${destination}/baselines/${baselineDate}/${slug}.tsv.gz`, { method: 'GET', signal });
+      const key = manifest ? baselineObject(slug, manifest.version) : `baselines/${baselineDate}/${slug}.tsv.gz`;
+      const baseline = await request(`/storage/v1/object/authenticated/${destination}/${key}`, { method: 'GET', signal });
       if (!baseline.ok || !baseline.body) throw Error(`ROMANY_REVIEW_BASELINE_${baseline.status}`);
-      const impact = await prepareRomanyImpact({ slug, baseline: baseline.body, candidate: path, receipt, directory: dir, signal });
+      const impact = await prepareRomanyImpact({
+        slug, baseline: baseline.body, candidate: path, receipt, directory: dir, signal,
+        ...(manifest && { expectedBaseline: manifest.rowCount, baselineKind: manifest.kind, comparedOn: manifest.date }),
+      });
       for (const [kind, filePath] of Object.entries(impact.paths)) {
         if (!filePath || (kind === 'manual' && !impact.summary.uncertain_manual_count)) continue;
         const name = kind === 'manual' ? 'manual-review' : 'differences';
@@ -81,7 +89,8 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
         if (!uploaded.ok) throw Error(`ROMANY_REVIEW_IMPACT_STORAGE_${uploaded.status}`);
       }
       const result = await request(`${metadataPath}?on_conflict=release_id`, {
-        body: { ...impact.summary, release_id: releaseId, scope_review_required: !confirmedFullList },
+        body: { ...impact.summary, release_id: releaseId, scope_review_required: !confirmedFullList,
+          ...(manifest && { baseline_version: manifest.version }) },
         additionalHeaders: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, signal,
       });
       if (!result.ok) throw Error(`ROMANY_REVIEW_IMPACT_${result.status}`);
@@ -91,6 +100,10 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
   }
 
   return async (directory, signal) => {
+    const baselines = syncBaselines && await syncBaselines(signal).catch(() => {
+      console.log(JSON.stringify({ stage: 'romany-baseline', status: 'needs_attention', error: 'ROMANY_BASELINE_CONFIG_UNAVAILABLE', published: false }));
+      return new Map();
+    });
     for (const [slug, target] of targets) {
       signal.throwIfAborted();
       try {
@@ -115,6 +128,8 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
         } else if (!confirmedFullList && !automaticImpact) {
           review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
         } else {
+          const manifest = baselines?.get(slug);
+          if (syncBaselines && !manifest) throw Error('ROMANY_REVIEW_BASELINE_NOT_CURRENT');
           const path = join(snapshot, 'review', 'candidate.csv');
           const file = await openAsBlob(path, { type: 'text/csv' });
           // Large candidates are retained for explicit review instead of retrying impossible uploads.
@@ -137,7 +152,7 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
               throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
             }
           }
-          if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, signal });
+          if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
           const link = await request('/auth/v1/admin/generate_link', {
             body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
           });
