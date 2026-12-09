@@ -18,8 +18,10 @@ export function SupplierReleaseSummaryTable({rows,tr,onOpen}:{rows:ReleaseReview
    <thead><tr><th>{tr?'Tedarikçi':ui("Supplier")}</th><th>{tr?'Marka':ui("Brand")}</th><th>{tr?'Yükleme':'Uploaded'}</th><th className="supplier-upload-summary__number">{tr?'Satır':'Rows'}</th><th>{tr?'Durum':ui("Status")}</th><th aria-label={tr?'Ayrıntı':'Details'}></th></tr></thead>
    <tbody>{rows.map(row=>{
      const status=uploadSummaryStatus(row,tr),date=new Date(row.createdAt);
+     const repeatedScope=rows.some(other=>other.id!==row.id&&other.supplierId===row.supplierId&&other.brandId===row.brandId);
+     const detailsLabel=`${tr?'Yükleme ayrıntıları':'Upload details'}: ${row.supplier} / ${row.brand}${repeatedScope?` · ${status.label}`:''}`;
      return <tr key={row.id} onClick={()=>onOpen(row.id)}>
-       <td><button type="button" className="supplier-upload-summary__open" aria-label={`${tr?'Yükleme ayrıntıları':'Upload details'}: ${row.supplier} / ${row.brand}`} onClick={event=>{event.stopPropagation();onOpen(row.id);}}>{row.supplier}</button></td>
+       <td><button type="button" className="supplier-upload-summary__open" aria-label={detailsLabel} onClick={event=>{event.stopPropagation();onOpen(row.id);}}>{row.supplier}</button></td>
        <td><BrandPill brand={row.brand}/></td>
        <td><time dateTime={row.createdAt}>{date.toLocaleDateString(locale,{day:'2-digit',month:'short',year:'numeric'})}<small>{date.toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit'})}</small></time></td>
        <td className="supplier-upload-summary__number">{row.totalRows.toLocaleString(tr?'tr-TR':'en-US')}</td>

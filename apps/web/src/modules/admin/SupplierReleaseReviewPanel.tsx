@@ -28,11 +28,11 @@ export function SupplierReleaseReviewPanel({locale,showArchive:controlledArchive
   },[filterable]);
   useEffect(()=>{
     if(!filterable || brandSearch===filters.brandSearch)return;
-    const timer=window.setTimeout(()=>{setFilters(value=>({...value,brandSearch}));setCursor(null);setRows([]);setLoaded(false);},300);
+    const timer=window.setTimeout(()=>{setFilters(value=>({...value,brandSearch}));setCursor(null);setReleasePage({rows:[]});setLoaded(false);},300);
     return ()=>window.clearTimeout(timer);
   },[brandSearch,filters.brandSearch,filterable]);
   function changeFilter(key:'supplierId'|'fromDate'|'toDate',value:string){
-    setFilters(previous=>({...previous,[key]:value}));setCursor(null);setRows([]);setLoaded(false);
+    setFilters(previous=>({...previous,[key]:value}));setCursor(null);setReleasePage({rows:[]});setLoaded(false);
   }
 
   const [archive,setShowArchive]=useState(false);
@@ -40,12 +40,15 @@ export function SupplierReleaseReviewPanel({locale,showArchive:controlledArchive
   const [issueRelease,setIssueRelease]=useState<ReleaseReviewRow|null>(null);
   const tr=locale==='tr',feedback=useActionFeedback(),titleId=useId();
   const actionsEnabled=supplierReleaseActionsEnabled();
-  const [rows,setRows]=useState<ReleaseReviewRow[]>([]),[next,setNext]=useState<ReleaseReviewCursor|null>(null);
+  const [{rows,activeRows},setReleasePage]=useState<{rows:ReleaseReviewRow[];activeRows?:ReleaseReviewRow[]}>({rows:[]});
+  const [next,setNext]=useState<ReleaseReviewCursor|null>(null);
   const [cursor,setCursor]=useState<ReleaseReviewCursor|null>(null),[refresh,setRefresh]=useState(0);
   const [loading,setLoading]=useState(false),[error,setError]=useState(false),[loaded,setLoaded]=useState(false);
   const serial=useRef(0),dialog=useRef<HTMLDialogElement>(null);
   const [selectedId,setSelectedId]=useState<string|null>(null);
-  const selected=rows.find(row=>row.id===selectedId);
+  const grouped=splitReleaseReviewHistory(rows,activeRows);
+  const displayedRows=showArchive ? (cursor ? rows : grouped.history) : grouped.overview;
+  const selected=displayedRows.find(row=>row.id===selectedId)??rows.find(row=>row.id===selectedId);
   useEffect(()=>{
     const el=dialog.current;
     if(!selected || !el)return;
@@ -58,20 +61,18 @@ export function SupplierReleaseReviewPanel({locale,showArchive:controlledArchive
     const controller=new AbortController(), version=++serial.current;
     setLoading(true);
     const timer=window.setTimeout(()=>controller.abort(),12000);
-    void fetchSupplierReleaseReviewPage(cursor,controller.signal,filterable?filters:{}).then(page=>{
+    void fetchSupplierReleaseReviewPage(showArchive?cursor:null,controller.signal,filterable?filters:{},!showArchive).then(page=>{
       if(version!==serial.current || controller.signal.aborted)return;
-      setRows(page.rows);setNext(page.next);setLoaded(true);setError(false);
+      setReleasePage({rows:page.rows,activeRows:page.activeRows});setNext(page.next);setLoaded(true);setError(false);
     }).catch(()=>{if(version===serial.current)setError(true);}).finally(()=>{
       window.clearTimeout(timer);if(version===serial.current)setLoading(false);
     });
     return ()=>{++serial.current;window.clearTimeout(timer);controller.abort();};
-  },[cursor,refresh,filterable,filters]);
+  },[cursor,refresh,filterable,filters,showArchive]);
   useEffect(()=>{
     const interval=window.setInterval(()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);},45000);
     return ()=>window.clearInterval(interval);
   },[]);
-  const grouped=splitReleaseReviewHistory(rows);
-  const displayedRows=showArchive ? (cursor ? rows : grouped.history) : grouped.latest;
   return <><SectionCard className={`supplier-upload-summary${dashboard?' supplier-upload-summary--dashboard dashboard-upload-center':''}`} title={dashboard ? <span className="supplier-upload-summary__title"><span className="dashboard-reference-card__icon"><NavGlyph name="upload"/></span><InterfaceText text={"Supplier Price Upload Center"}/></span> : showArchive ? (tr?'Yükleme arşivi':'Upload archive') : (tr?'Güncel tedarikçi yüklemeleri':'Current supplier uploads')} actions={<>
     {onOpenWorkspace?<Button onClick={onOpenWorkspace}>{tr?'Fiyat dosyası yükle':'Upload price file'}</Button>:null}
     <Button variant="secondary" disabled={loading} onClick={()=>setRefresh(v=>v+1)}>{tr?'Yenile':ui("Refresh")}</Button></>}>
@@ -80,16 +81,16 @@ export function SupplierReleaseReviewPanel({locale,showArchive:controlledArchive
       <label>{tr?'Tedarikçi':'Supplier'}<select value={filters.supplierId} onChange={event=>changeFilter('supplierId',event.target.value)}><option value="">{tr?'Tüm tedarikçiler':'All suppliers'}</option>{suppliers.map(supplier=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label>
       <label>{tr?'Başlangıç tarihi':'From date'}<input type="date" value={filters.fromDate} max={filters.toDate||undefined} onChange={event=>changeFilter('fromDate',event.target.value)}/></label>
       <label>{tr?'Bitiş tarihi':'To date'}<input type="date" value={filters.toDate} min={filters.fromDate||undefined} onChange={event=>changeFilter('toDate',event.target.value)}/></label>
-      <Button variant="secondary" onClick={()=>{setBrandSearch('');setFilters({brandSearch:'',supplierId:'',fromDate:'',toDate:''});setCursor(null);setRows([]);setLoaded(false);}}>{tr?'Filtreleri temizle':'Clear filters'}</Button>
+      <Button variant="secondary" onClick={()=>{setBrandSearch('');setFilters({brandSearch:'',supplierId:'',fromDate:'',toDate:''});setCursor(null);setReleasePage({rows:[]});setLoaded(false);}}>{tr?'Filtreleri temizle':'Clear filters'}</Button>
       {filterError?<p role="alert">{tr?'Tedarikçi seçenekleri alınamadı. Marka ve tarih filtrelerini kullanabilirsiniz.':'Supplier options are unavailable. Brand and date filters remain available.'}</p>:null}
     </div>:null}
     {dashboard?<SupplierPriceStatistics tr={tr} refresh={refresh}/>:null}
-    {controlledArchive === undefined ? <Button variant="secondary" aria-pressed={showArchive} onClick={()=>{setShowArchive(v=>!v);setIssueRelease(null);setSelectedId(null);if(cursor){setRows([]);setLoaded(false);setCursor(null);}}}>
+    {controlledArchive === undefined ? <Button variant="secondary" aria-pressed={showArchive} onClick={()=>{setShowArchive(v=>!v);setIssueRelease(null);setSelectedId(null);if(cursor){setReleasePage({rows:[]});setLoaded(false);setCursor(null);}}}>
       {showArchive?(tr?'Güncel yüklemelere dön':'Back to current uploads'):(tr?'Yükleme arşivini aç':'Open upload archive')}
     </Button> : null}
     <p className="supplier-upload-summary__intro">{showArchive
       ? (tr?'Önceki yüklemeler burada saklanır. Güncel göstergeler için güncel yüklemelere dönün.':'Previous uploads are kept here. Return to current uploads for current indicators.')
-      : (tr?'Güncel yüklemeler. Ayrıntıları görmek için bir satıra tıklayın.':'Latest uploads. Select a row to view details.')}</p>
+      : (tr?'Her tedarikçi ve marka için yayındaki liste ve son yükleme gösterilir.':'Shows the published list and latest upload for each supplier and brand.')}</p>
     {error ? <div role="alert" className="error-text">{tr?'Yükleme kontrol durumu alınamadı. Gösterilen eski veriler güncel olmayabilir; kontrol tamamlandı kabul etmeyin.':'Upgrade review status is unavailable. Previously displayed data may be stale; do not treat the check as completed.'}</div> : null}
     {loading ? <p role="status">{tr?'Kontroller yükleniyor…':'Loading checks…'}</p> : null}
     {loaded && !loading && !error && !displayedRows.length ? <p>{showArchive ? (tr?'Bu sayfada arşivlenmiş yükleme yok.':'No archived uploads on this page.') : (tr?'Seçime uygun güncel yükleme yok.':'No current uploads match the selection.')}</p> : null}

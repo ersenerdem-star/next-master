@@ -35,15 +35,29 @@ export function releaseIssueExplanation(issue: ReleaseIssueRow, tr: boolean) {
 
 // The page is ordered newest first by the API. Scope identity uses UUIDs so
 // equal display names never combine releases from different suppliers.
-export function splitReleaseReviewHistory(rows: ReleaseReviewRow[]) {
-  const scopes = new Set<string>();
-  const latest: ReleaseReviewRow[] = [], history: ReleaseReviewRow[] = [];
+export function splitReleaseReviewHistory(rows: ReleaseReviewRow[], activeRows: ReleaseReviewRow[] = []) {
+  const scopeKey = (row: ReleaseReviewRow) => `${row.supplierId}:${row.brandId}`;
+  const latestByScope = new Map<string, ReleaseReviewRow>();
+  const activeByScope = new Map<string, ReleaseReviewRow>();
+  const history: ReleaseReviewRow[] = [];
   for (const row of rows) {
-    const scope = `${row.supplierId}:${row.brandId}`;
-    if (scopes.has(scope)) history.push(row);
-    else { scopes.add(scope); latest.push(row); }
+    const scope = scopeKey(row);
+    if (latestByScope.has(scope)) history.push(row);
+    else latestByScope.set(scope, row);
+    if (row.current && row.status === 'published') activeByScope.set(scope, row);
   }
-  return { latest, history };
+  for (const row of activeRows) {
+    const scope = scopeKey(row);
+    if (latestByScope.has(scope) && row.current && row.status === 'published') activeByScope.set(scope, row);
+  }
+  const latest = [...latestByScope.values()];
+  const overview: ReleaseReviewRow[] = [];
+  for (const attempt of latest) {
+    const active = activeByScope.get(scopeKey(attempt));
+    if (active) overview.push(active);
+    if (active?.id !== attempt.id) overview.push(attempt);
+  }
+  return { latest, history, overview };
 }
 const record=(v: unknown): Record<string,unknown> | null => v && typeof v==='object' && !Array.isArray(v) ? v as Record<string,unknown> : null;
 const count=(v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && v>=0 ? v : null;

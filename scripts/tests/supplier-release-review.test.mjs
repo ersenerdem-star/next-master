@@ -79,14 +79,14 @@ const bundled=await build({entryPoints:['apps/web/src/infrastructure/api/supplie
  }
 }]});
 const api=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
-async function invoke({releases=[raw()],pointers=[],releaseError=null,pointerError=null,cursor=null,abort=false,filters={}}={}){
+async function invoke({releases=[raw()],pointers=[],releaseError=null,pointerError=null,cursor=null,abort=false,filters={},includeActive=false}={}){
  const log=[];globalThis.__releaseMock={org,from(table){const chain={};
   for(const method of ['select','eq','ilike','gte','lte','order','limit','or','in','abortSignal'])chain[method]=(...a)=>{log.push({table,method,args:a});return chain;};
   chain.then=(resolve,reject)=>Promise.resolve(table==='supplier_price_releases'?{data:releases,error:releaseError}:{data:pointers,error:pointerError}).then(resolve,reject);
   return chain;
  }};
  const controller=new AbortController();if(abort)controller.abort();
- try{return {page:await api.fetchSupplierReleaseReviewPage(cursor,controller.signal,filters),log};}finally{delete globalThis.__releaseMock;}
+ try{return {page:await api.fetchSupplierReleaseReviewPage(cursor,controller.signal,filters,includeActive),log};}finally{delete globalThis.__releaseMock;}
 }
 async function invokeIssues({rows=[],rowError=null,cursor=null,abort=false}={}){
  const log=[];globalThis.__releaseMock={org,from(table){const chain={};
@@ -197,4 +197,61 @@ test('Brand, supplier and Istanbul calendar dates filter the complete release qu
 });
 test('Malformed supplier filters are rejected before a request is sent',async()=>{
  await assert.rejects(invoke({filters:{supplierId:'not-a-uuid'}}),/Invalid supplier filter/);
+});
+
+test('overview keeps an active published release outside the filtered upload page',async()=>{
+ const supplier='20000000-0000-0000-0000-000000000001';
+ const cancelled=raw({supplier_id:supplier,status:'cancelled',error_code:'ACTION_UPLOAD_CANCELLED'});
+ const active=raw({
+  id:'40000000-0000-0000-0000-000000000002',supplier_id:supplier,status:'published',
+  created_at:'2026-09-10T12:00:00Z',total_rows:152834,processed_rows:152834,error_code:null
+ });
+ const {page,log}=await invoke({
+  releases:[cancelled],includeActive:true,filters:{fromDate:'2026-10-01'},
+  pointers:[{release_id:active.id,supplier_id:supplier,brand_id:brand,
+   supplier_price_publications:{status:'published'},supplier_price_releases:active}]
+ });
+ assert.deepEqual(page.rows.map(r=>[r.id,r.status,r.current]),[[cancelled.id,'cancelled',false]]);
+ assert.deepEqual(page.activeRows.map(r=>[r.id,r.totalRows,r.current]),[[active.id,152834,true]]);
+ assert.equal(page.next,null);
+ assert.deepEqual(log.find(x=>x.table==='supplier_current_price_pointers'&&x.method==='or').args,
+  [`and(supplier_id.eq.${supplier},brand_id.eq.${brand})`]);
+ assert.ok(log.some(x=>x.table==='supplier_current_price_pointers'&&x.method==='limit'&&x.args[0]===1));
+ assert.ok(!log.some(x=>x.table==='supplier_current_price_pointers'&&x.method==='gte'));
+});
+
+test('overview only overlays published current releases from exact pairs on the returned page',async()=>{
+ const supplierA='20000000-0000-0000-0000-000000000001';
+ const supplierB='20000000-0000-0000-0000-000000000002';
+ const activeId='40000000-0000-0000-0000-000000000003';
+ const active=raw({id:activeId,supplier_id:supplierB,status:'published',error_code:null});
+ const pointer={release_id:activeId,supplier_id:supplierB,brand_id:brand,
+  supplier_price_publications:[{status:'published'}],supplier_price_releases:[active]};
+ const releases=[
+  raw({supplier_id:supplierA}),
+  raw({id:'40000000-0000-0000-0000-000000000002',supplier_id:supplierB,brand_id:other})
+ ];
+ const {page,log}=await invoke({releases,pointers:[pointer],includeActive:true});
+ assert.deepEqual(page.activeRows,[]);
+ assert.deepEqual(log.find(x=>x.table==='supplier_current_price_pointers'&&x.method==='or').args,
+  [`and(supplier_id.eq.${supplierA},brand_id.eq.${brand}),and(supplier_id.eq.${supplierB},brand_id.eq.${other})`]);
+ const superseded=await invoke({releases,pointers:[{...pointer,supplier_id:supplierA,supplier_price_publications:{status:'superseded'},
+  supplier_price_releases:{...active,supplier_id:supplierA}}],includeActive:true});
+ assert.deepEqual(superseded.page.activeRows,[]);
+ const mismatched=await invoke({releases,pointers:[{...pointer,supplier_id:supplierA}],includeActive:true});
+ assert.deepEqual(mismatched.page.activeRows,[]);
+});
+
+test('overview overlay never changes the archive pagination cursor',async()=>{
+ const supplier='20000000-0000-0000-0000-000000000001';
+ const releases=Array.from({length:26},(_,i)=>raw({
+  id:`40000000-0000-0000-0000-${String(i+1).padStart(12,'0')}`,supplier_id:supplier
+ }));
+ const active=raw({id:'40000000-0000-0000-0000-000000000027',supplier_id:supplier,status:'published'});
+ const {page}=await invoke({releases,includeActive:true,pointers:[
+  {release_id:active.id,supplier_id:supplier,brand_id:brand,supplier_price_publications:{status:'published'},supplier_price_releases:active}
+ ]});
+ assert.equal(page.rows.length,25);
+ assert.equal(page.next.id,releases[24].id);
+ assert.equal(page.activeRows[0].id,active.id);
 });

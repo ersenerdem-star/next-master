@@ -18,3 +18,34 @@ test('only a current published release is shown as published; pending or interru
  assert.equal(uploadSummaryStatus({...row,errorCode:'WORKER_ERROR'},false).label,'Needs review');
  assert.equal(uploadSummaryStatus(row,true).label,'Yayında');
 });
+
+test('active price list stays visible above the latest cancelled upload for the same scope',()=>{
+ const published={...row,id:'daf-published',supplier:'Leyo',brand:'DAF',totalRows:152834};
+ const cancelled={...published,id:'iveco-cancelled',status:'cancelled',current:false,totalRows:253092,errorCode:'ACTION_UPLOAD_CANCELLED',createdAt:'2026-12-09T13:40:00Z'};
+ const intermediate={...cancelled,id:'earlier-attempt',status:'failed'};
+ const unrelated={...published,id:'other-supplier',supplierId:'other-supplier-id',status:'validated',current:false};
+ const grouped=splitReleaseReviewHistory([cancelled,unrelated,intermediate,published]);
+ assert.deepEqual(grouped.overview.map(release=>release.id),['daf-published','iveco-cancelled','other-supplier']);
+ assert.deepEqual(grouped.latest.map(release=>release.id),['iveco-cancelled','other-supplier']);
+ assert.deepEqual(grouped.history.map(release=>release.id),['earlier-attempt','daf-published']);
+ const html=renderToStaticMarkup(React.createElement(SupplierReleaseSummaryTable,{rows:grouped.overview,tr:true,onOpen:()=>{}}));
+ assert.match(html,/Yükleme ayrıntıları: Leyo \/ DAF · Yayında/);
+ assert.match(html,/Yükleme ayrıntıları: Leyo \/ DAF · İptal edildi/);
+ assert.ok(html.indexOf('152.834') < html.indexOf('253.092'));
+});
+
+test('overview includes an active release outside the raw page and ignores unrelated pointer scopes',()=>{
+ const attempt={...row,id:'latest-attempt',status:'validated',current:false};
+ const outside={...row,id:'older-active'};
+ const unrelated={...row,id:'unrelated-supplier',supplierId:'another-supplier'};
+ const grouped=splitReleaseReviewHistory([attempt],[outside,unrelated]);
+ assert.deepEqual(grouped.overview,[outside,attempt]);
+ assert.deepEqual(grouped.history,[]);
+});
+
+test('new active evidence replaces the same release row when publication completes during the read',()=>{
+ const stale={...row,status:'validated',current:false};
+ const grouped=splitReleaseReviewHistory([stale],[row]);
+ assert.deepEqual(grouped.overview,[row]);
+ assert.deepEqual(grouped.latest,[stale]);
+});

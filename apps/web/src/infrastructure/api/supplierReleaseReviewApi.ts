@@ -5,11 +5,41 @@ import {parseReleaseAudit, type ReleaseReviewRow, type ReleaseIssueRow} from '..
 export type ReleaseReviewCursor={createdAt:string;id:string};
 export type ReleaseIssueCursor={sourceRowNumber:number;id:number};
 const uuid=(value:string)=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-export async function fetchSupplierReleaseReviewPage(cursor:ReleaseReviewCursor|null, signal:AbortSignal, filters:{brandSearch?:string;supplierId?:string;fromDate?:string;toDate?:string}={}):Promise<{rows:ReleaseReviewRow[];next:ReleaseReviewCursor|null}> {
+const pageSize=25;
+const releaseColumns='id,brand_id,supplier_id,status,created_at,updated_at,total_rows,processed_rows,accepted_rows,rejected_rows,warning_rows,conflict_rows,error_code,error_message,brand_identity_audit';
+const one=<T>(value:T|T[]|null|undefined):T|undefined=>Array.isArray(value)?value[0]:value??undefined;
+const scopeKey=(supplierId:string,brandId:string)=>`${supplierId}:${brandId}`;
+const relationName=(value:unknown)=>{
+  const item=one(value);
+  return item&&typeof item==='object'&&'name' in item&&typeof item.name==='string'?item.name:'—';
+};
+const countOrNull=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
+const textOrNull=(value:unknown)=>typeof value==='string'&&value.length<=1000?value:null;
+
+type ReleaseRecord={
+  id:string;supplier_id:string;brand_id:string;status:string;created_at:string;updated_at:string;
+  total_rows:number;processed_rows:number;accepted_rows:unknown;rejected_rows:unknown;warning_rows:unknown;conflict_rows:unknown;
+  error_code:unknown;error_message:unknown;brand_identity_audit:unknown;brands:unknown;suppliers:unknown;
+};
+
+function releaseReviewRow(r:ReleaseRecord,current:boolean):ReleaseReviewRow {
+  if(countOrNull(r.total_rows)===null||countOrNull(r.processed_rows)===null)throw new Error('Invalid release counts');
+  return {id:r.id,brandId:r.brand_id,supplierId:r.supplier_id,brand:relationName(r.brands),supplier:relationName(r.suppliers),status:r.status,
+    createdAt:r.created_at,updatedAt:r.updated_at,totalRows:r.total_rows,processedRows:r.processed_rows,
+    acceptedRows:countOrNull(r.accepted_rows),rejectedRows:countOrNull(r.rejected_rows),warningRows:countOrNull(r.warning_rows),conflictRows:countOrNull(r.conflict_rows),
+    errorCode:textOrNull(r.error_code),errorMessage:textOrNull(r.error_message),audit:parseReleaseAudit(r.brand_identity_audit,r.brand_id),current};
+}
+
+export async function fetchSupplierReleaseReviewPage(
+  cursor:ReleaseReviewCursor|null,
+  signal:AbortSignal,
+  filters:{brandSearch?:string;supplierId?:string;fromDate?:string;toDate?:string}={},
+  includeActive=false
+):Promise<{rows:ReleaseReviewRow[];activeRows?:ReleaseReviewRow[];next:ReleaseReviewCursor|null}> {
   const org=await getCurrentOrgId();
   if(signal.aborted) throw new DOMException('Cancelled','AbortError');
-  let query=supabaseClient.from('supplier_price_releases').select(`id,brand_id,supplier_id,status,created_at,updated_at,total_rows,processed_rows,accepted_rows,rejected_rows,warning_rows,conflict_rows,error_code,error_message,brand_identity_audit,${filters.brandSearch?.trim()?'brands!inner(name)':'brands(name)'},suppliers(name)`)
-    .eq('organization_id',org).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(26);
+  let query=supabaseClient.from('supplier_price_releases').select(`${releaseColumns},${filters.brandSearch?.trim()?'brands!inner(name)':'brands(name)'},suppliers(name)`)
+    .eq('organization_id',org).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(pageSize+1);
   if(filters.brandSearch?.trim()) query=query.ilike('brands.name',`%${filters.brandSearch.trim().replace(/[\\%_]/g,'\\$&')}%`);
   if(filters.supplierId){
     if(!uuid(filters.supplierId)) throw new Error('Invalid supplier filter');
@@ -27,30 +57,42 @@ export async function fetchSupplierReleaseReviewPage(cursor:ReleaseReviewCursor|
   const releases=await query.abortSignal(signal);
   if(releases.error) throw new Error('Release review status could not be verified.');
   const data=releases.data||[];
-  // Only this page's pointers: never rely on an unpaged, possibly capped list.
-  const ids=data.slice(0,25).map(r=>r.id);
-  const pointers=ids.length ? await supabaseClient.from('supplier_current_price_pointers')
-    .select('release_id,supplier_price_publications!inner(status)').eq('organization_id',org).in('release_id',ids).abortSignal(signal)
-    : {data:[],error:null};
-  if(pointers.error) throw new Error('Release review status could not be verified.');
-  const current=new Set((pointers.data||[]).filter(p=>{
-    const publication=p.supplier_price_publications as unknown as {status:string}|{status:string}[];
-    return (Array.isArray(publication)?publication[0]?.status:publication?.status)==='published';
-  }).map(p=>p.release_id));
-  const relationName=(v:unknown)=>{const item=Array.isArray(v)?v[0]:v;return item && typeof item==='object' && 'name' in item && typeof item.name==='string' ? item.name : '—';};
-  const rows=data.slice(0,25).map(r=>{
-    if(!Number.isSafeInteger(r.total_rows) || r.total_rows<0 || !Number.isSafeInteger(r.processed_rows) || r.processed_rows<0) throw new Error('Invalid release counts');
-    const countOrNull=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0 ? value : null;
-    const textOrNull=(value:unknown)=>typeof value==='string'&&value.length<=1000 ? value : null;
-    return {id:r.id,brandId:r.brand_id,supplierId:r.supplier_id,brand:relationName(r.brands),supplier:relationName(r.suppliers),status:r.status,
-      createdAt:r.created_at,updatedAt:r.updated_at,totalRows:r.total_rows,processedRows:r.processed_rows,
-      acceptedRows:countOrNull(r.accepted_rows),rejectedRows:countOrNull(r.rejected_rows),
-      warningRows:countOrNull(r.warning_rows),conflictRows:countOrNull(r.conflict_rows),
-      errorCode:textOrNull(r.error_code),errorMessage:textOrNull(r.error_message),
-      audit:parseReleaseAudit(r.brand_identity_audit,r.brand_id),current:current.has(r.id)};
-  });
+  const page=data.slice(0,pageSize);
+  const current=new Set<string>();
+  const activeRows:ReleaseReviewRow[]=[];
+  if(page.length&&includeActive){
+    const scopes=new Map(page.map(row=>[scopeKey(row.supplier_id,row.brand_id),row]));
+    const scopeFilters=[...scopes.values()].map(({supplier_id,brand_id})=>{
+      if(!uuid(supplier_id)||!uuid(brand_id))throw new Error('Invalid release scope');
+      return `and(supplier_id.eq.${supplier_id},brand_id.eq.${brand_id})`;
+    });
+    // Fetch complete current release summaries with their publication pointers,
+    // including active releases older than this page's upload window.
+    const pointers=await supabaseClient.from('supplier_current_price_pointers')
+      .select(`release_id,brand_id,supplier_id,supplier_price_publications!inner(status),supplier_price_releases!supplier_current_price_pointers_release_id_fkey(${releaseColumns},brands(name),suppliers(name))`)
+      .eq('organization_id',org).or(scopeFilters.join(',')).limit(scopes.size).abortSignal(signal);
+    if(pointers.error)throw new Error('Release review status could not be verified.');
+    for(const pointer of pointers.data??[]){
+      const active=one(pointer.supplier_price_releases as unknown as ReleaseRecord|ReleaseRecord[]|null);
+      if(one(pointer.supplier_price_publications as unknown as {status:string}|{status:string}[])?.status!=='published'
+        ||active?.status!=='published'||active.id!==pointer.release_id
+        ||active.brand_id!==pointer.brand_id||active.supplier_id!==pointer.supplier_id
+        ||!scopes.has(scopeKey(active.supplier_id,active.brand_id))||current.has(active.id))continue;
+      current.add(active.id);
+      activeRows.push(releaseReviewRow(active,true));
+    }
+  }else if(page.length){
+    const pointers=await supabaseClient.from('supplier_current_price_pointers')
+      .select('release_id,supplier_price_publications!inner(status)').eq('organization_id',org)
+      .in('release_id',page.map(row=>row.id)).abortSignal(signal);
+    if(pointers.error)throw new Error('Release review status could not be verified.');
+    for(const pointer of pointers.data??[]){
+      if(one(pointer.supplier_price_publications as unknown as {status:string}|{status:string}[])?.status==='published')current.add(pointer.release_id);
+    }
+  }
+  const rows=page.map(r=>releaseReviewRow(r,current.has(r.id)));
   const last=rows.at(-1);
-  return {rows,next:data.length>25 && last ? {id:last.id,createdAt:last.createdAt} : null};
+  return {rows,next:data.length>pageSize&&last?{id:last.id,createdAt:last.createdAt}:null,...(includeActive?{activeRows}:{})};
 }
 
 export async function fetchSupplierReleaseIssuePage(releaseId:string,cursor:ReleaseIssueCursor|null,signal:AbortSignal):Promise<{rows:ReleaseIssueRow[];next:ReleaseIssueCursor|null}> {
