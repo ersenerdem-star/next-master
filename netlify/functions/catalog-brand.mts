@@ -33,6 +33,7 @@ export default async(req:Request)=>{
  const items=jobId?await db.from('catalog_brand_review_items').select('product_code,state,error_message,observation,checkpoint').eq('organization_id',org).eq('job_id',jobId).order('item_index'):{data:[],error:null};if(items.error)throw items.error;
  return json({sourceUrl:def.sourceUrl,capability:{reader:def.reader,family:def.family,engineName:'engineName' in def?def.engineName:undefined,workflow:def.workflow,listingAvailable:'listingAvailable' in def?def.listingAvailable:undefined,secondarySources:'secondarySources' in def?def.secondarySources:[],automaticApply:wilmink&&source.data?.metadata?.automatic_apply===true,status:brandEngineCapability(def,source.data)},readAllowed,publishAllowed,discovery:discovery.data,applications:applications.data,correction:correction.error?null:correction.data,jobs:jobs.data,items:(items.data||[]).map(i=>({productCode:i.product_code,state:i.state,error:i.error_message,observation:i.observation,result:i.checkpoint}))});
  }
+ if(def.family==='victor_reinz_spareto_review')return json({error:'VICTOR_REINZ_SPARETO_SCHEDULED_REVIEW_ONLY'},409);
  if(!readAllowed)return json({error:'OFFICIAL_ENGINE_NOT_CONFIGURED'},409);
  const action=body?.action;
  if(action==='start'&&def.family==='vag_spareto_review'){

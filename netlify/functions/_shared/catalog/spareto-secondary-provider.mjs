@@ -31,9 +31,12 @@ function productUrl(value){const u=new URL(value);if(u.origin!=='https://spareto
 const one=(values,error)=>{const u=[...new Set(values.filter(Boolean))];if(u.length>1)throw Error(error);return u[0]||'';};
 function originCode(value){
  if(/^[A-Z]{2}$/.test(value))return value;
- const names=new Intl.DisplayNames(['en'],{type:'region'}),matches=[];
- for(let a=65;a<91;a++)for(let b=65;b<91;b++){const code=String.fromCharCode(a,b);if(key(names.of(code))===key(value)&&names.of(code)!==code)matches.push(code);}
- return matches.length===1?matches[0]:null;
+ const names=new Intl.DisplayNames(['en'],{type:'region'}),matches=new Set();
+ for(let a=65;a<91;a++)for(let b=65;b<91;b++){
+  const code=String.fromCharCode(a,b),name=names.of(code);
+  if(name!==code&&key(name)===key(value))matches.add(new Intl.Locale('und-'+code).region);
+ }
+ return matches.size===1?[...matches][0]:null;
 }
 export function mapSparetoSecondaryPage(html,{brand,code,sourceUrl,expectedEan}){
  const url=productUrl(sourceUrl);
@@ -89,6 +92,9 @@ export function mapSparetoSecondaryPage(html,{brand,code,sourceUrl,expectedEan})
  // Shipping weight is retained as raw evidence, not guessed to be gross kg.
  const weight=property('Gross Weight').match(/^(\d+(?:[.,]\d+)?)\s*(kg|g)$/i);
  if(weight)fields.weight_kg=Number(weight[1].replace(',','.'))/(weight[2].toLowerCase()==='g'?1000:1);
+ const netWeights=[...new Set(cells.filter(([name])=>name==='Net Weight').map(([,value])=>value))];
+ const netWeight=netWeights.length===1?netWeights[0].match(/^(\d+(?:[.,]\d+)?)\s*(kg|g)$/i):null;
+ const labelledNetWeightKg=netWeight?Number(netWeight[1].replace(',','.'))/(netWeight[2].toLowerCase()==='g'?1000:1):null;
  const lifecycle=catalogLifecycleReview();
  lifecycle.checks={replacement:'no_explicit_signal',discontinued:'no_explicit_signal'};
  const replacement=main.match(/Product has been replaced by:[\s\S]{0,1500}?<a\b[^>]*href=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/i);
@@ -102,13 +108,13 @@ export function mapSparetoSecondaryPage(html,{brand,code,sourceUrl,expectedEan})
  if(production){lifecycle.sourceStatus=production;lifecycle.checks.discontinued='review_required';}
  const rawShippingWeights=[...new Set(cells.filter(([name])=>name==='Weight').map(([,value])=>value))];
  const images=[...identityPrefix.matchAll(/<meta\b[^>]*content=['"]([^'"]+)['"][^>]*itemprop=['"]image['"]/gi)].map(m=>text(m[1]));
- const primaryImages=[...new Set(images.filter(v=>{try{const u=new URL(v);return u.protocol==='https:'&&u.hostname==='cdn.spareto.com'&&!u.username&&!u.password&&!u.port&&!u.hash&&/^\/variants\/images\/[A-Za-z0-9/_-]+\.(?:jpe?g|png|webp)$/i.test(u.pathname)&&!/(placeholder|no[-_]?image|default)/i.test(u.pathname);}catch{return false;}}))];
+ const primaryImages=[...new Set(images.filter(v=>{try{const u=new URL(v);return u.protocol==='https:'&&u.hostname==='cdn.spareto.com'&&!u.username&&!u.password&&!u.port&&!u.hash&&/^\/variants\/images(?:_webp)?\/[A-Za-z0-9/_-]+\.(?:jpe?g|png|webp)$/i.test(u.pathname)&&!/(placeholder|no[-_]?image|default)/i.test(u.pathname);}catch{return false;}}))];
  // Image evidence remains outside CATALOG_FIELDS and the missing-only planner.
  // Only the separately owner-approved correction workflow may publish it.
  return {brand,code:exactCatalogCode(code),sourceBrand:text(sourceBrand),sourceUrl:url,exactIdentity:true,fields,lifecycle,
   imageCandidate:primaryImages.length===1?primaryImages[0]:null,imageEvidence:{scope:'primary_product_meta',candidates:primaryImages},
   segmentEvidence:{status:segments.length===1?'explicit_vehicle_class':segments.length>1?'ambiguous':'source_missing'},
-  eanCandidates,observedAt:new Date().toISOString(),fingerprint:createHash('sha256').update(html).digest('hex'),rawShippingWeight:rawShippingWeights.length===1?rawShippingWeights[0]:null,rawShippingWeights,fitmentScope:'page_model_summary',canonicalWrite:false};
+  eanCandidates,observedAt:new Date().toISOString(),fingerprint:createHash('sha256').update(html).digest('hex'),rawShippingWeight:rawShippingWeights.length===1?rawShippingWeights[0]:null,rawShippingWeights,labelledNetWeightKg:Number.isFinite(labelledNetWeightKg)&&labelledNetWeightKg>0?labelledNetWeightKg:null,fitmentScope:'page_model_summary',canonicalWrite:false};
 }
 async function fetchHtml(url,{fetchImpl=fetch,timeoutMs=20000}={}){
  let r;try{r=await fetchImpl(url,{redirect:'error',headers:{accept:'text/html'},signal:AbortSignal.timeout(timeoutMs)});}catch(error){error.evidence={requestUrl:url,observedAt:new Date().toISOString()};throw error;}
