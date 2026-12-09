@@ -8,6 +8,7 @@ import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
+import { gzipSync, gunzipSync } from 'node:zlib';
 
 test('all sheets are scanned and competing prices retain both source locations', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'romany-workbook-test-'));
@@ -117,7 +118,7 @@ test('staging review reuses validated sources and holds incomplete candidates wi
     await writeFile(join(root, 'latest.json'), JSON.stringify({ sha256: checksum }));
     await writeFile(join(root, checksum, 'receipt.json'), JSON.stringify({ brand, sha256: checksum, requiresReview: true }));
   }
-  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test-key' };
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '0', SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test-key' };
   assert.throws(() => romanyStagingReview({ ...env, SUPPLIER_PRICE_TARGET_ENVIRONMENT: 'production' }), /ROMANY_REVIEW_STAGING_TARGET_REQUIRED/);
   let requests = 0;
   const run = romanyStagingReview(env, async () => { requests += 1; throw Error('unexpected request'); });
@@ -154,7 +155,7 @@ test('a new complete candidate uses verified staging intake and stops at the que
     ['/auth/v1/verify', { access_token: `test.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test` }],
     ['/rest/v1/rpc/request_supplier_price_upload_verification', { status: 'queued', release_id: release, published: false }],
   ]);
-  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test' };
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '0', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test' };
   const unconfirmed = romanyStagingReview(env, async () => assert.fail('Unconfirmed list reached staging intake'));
   await unconfirmed(directory, new AbortController().signal);
   assert.deepEqual(JSON.parse(await readFile(join(snapshot, 'staging-review.json'), 'utf8')), {
@@ -174,4 +175,70 @@ test('a new complete candidate uses verified staging intake and stops at the que
   await run(directory, new AbortController().signal);
   assert.deepEqual(requests, [...replies.keys()]);
   assert.deepEqual(JSON.parse(await readFile(join(snapshot, 'staging-review.json'), 'utf8')), { status: 'queued', releaseId: release, published: false });
+});
+
+test('a new Romany file is registered as a merge, keeps missing prices and saves review evidence before queueing', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-automatic-impact-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const checksum = 'e'.repeat(64);
+  const root = join(directory, 'nissens');
+  const snapshot = join(root, checksum);
+  await mkdir(join(snapshot, 'review'), { recursive: true });
+  await writeFile(join(root, 'latest.json'), JSON.stringify({ sha256: checksum }));
+  const catalog = Array.from({ length: 9589 }, (_, index) => String(index + 1).padStart(5, '0'));
+  const baseline = gzipSync(catalog.map(code => `${code}\t${code}\t150\n`).join(''));
+  const candidate = ['00001,2.00', ...catalog.slice(2).map(code => `${code},1.50`), '99999,3.00'];
+  await writeFile(join(snapshot, 'receipt.json'), JSON.stringify({
+    brand: 'Nissens', sha256: checksum, candidateRows: candidate.length, excludedRows: 2,
+    requiresReview: true, sourceDate: '2026-12-10',
+  }));
+  await writeFile(join(snapshot, 'review/candidate.csv'), `Product_Code,Buy_Price_EUR\n${candidate.join('\n')}\n`);
+  const origin = 'https://kaxsqafdevabkxofwdod.supabase.co';
+  const releaseId = '11111111-1111-4111-8111-111111111111';
+  const session = '22222222-2222-4222-8222-222222222222';
+  const storagePath = `b0000000-0000-4000-8000-000000000001/supplier-price/${session}/test.csv`;
+  let report;
+  let requestCount = 0;
+  let files = 0;
+  const run = romanyStagingReview({
+    ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: 'test',
+  }, async (url, options) => {
+    requestCount += 1;
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/start_supplier_price_verified_upload_session')) {
+      assert.equal(JSON.parse(options.body).input_mode, 'merge');
+      return Response.json({ session_id: session, release_id: releaseId, storage_bucket: 'supplier-price-imports', storage_object_path: storagePath });
+    }
+    if (pathname.endsWith('/test.csv')) return Response.json({});
+    if (pathname.endsWith('/nissens.tsv.gz')) return new Response(baseline);
+    if (pathname.endsWith('.csv.gz')) {
+      files += 1;
+      const file = gunzipSync(Buffer.from(await options.body.arrayBuffer())).toString();
+      assert.match(file, /"00001";"1,50";"2,00"/);
+      assert.match(file, /"00002";"1,50";""/);
+      return Response.json({});
+    }
+    if (pathname.endsWith('/supplier_release_review_impacts')) {
+      if (options.method === 'GET') return Response.json([]);
+      assert.equal(files, 2);
+      report = JSON.parse(options.body);
+      return new Response(null, { status: 201 });
+    }
+    if (pathname.endsWith('/generate_link')) return Response.json({ hashed_token: 'test' });
+    if (pathname.endsWith('/verify')) {
+      const claims = { sub: 'c945231b-af64-486d-8ac4-f733ec906bd2', iss: `${origin}/auth/v1`, session_id: session };
+      return Response.json({ access_token: `test.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test` });
+    }
+    assert.match(pathname, /\/request_supplier_price_upload_verification$/);
+    assert.ok(report);
+    return Response.json({ status: 'queued', release_id: releaseId, published: false });
+  });
+  await run(directory, new AbortController().signal);
+  assert.deepEqual([report.added_count, report.removed_count, report.increased_count, report.decreased_count], [1, 1, 1, 0]);
+  assert.equal(report.excluded_count, 2);
+  assert.equal(report.uncertain_manual_count, 2);
+  assert.ok(report.scope_review_required && report.manual_review_required);
+  const firstCount = requestCount;
+  await run(directory, new AbortController().signal);
+  assert.equal(requestCount, firstCount);
 });

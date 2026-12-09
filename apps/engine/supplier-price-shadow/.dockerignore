@@ -13,6 +13,7 @@ src/**
 !src/direct-verified-release-runner.mjs
 !src/worker.mjs
 !src/romany-price-workbook.mjs
+!src/romany-price-impact.mjs
 !src/romany-staging-review.mjs
 !src/romany-webdav.mjs
 !src/worker-service.mjs

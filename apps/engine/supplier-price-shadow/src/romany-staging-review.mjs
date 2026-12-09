@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, openAsBlob } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { baselineDate, prepareRomanyImpact } from './romany-price-impact.mjs';
 
 const origin = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const org = 'b0000000-0000-4000-8000-000000000001';
@@ -37,12 +39,13 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
   const confirmedFullLists = new Set((env.ROMANY_CONFIRMED_FULL_LIST_SHA256 ?? '').split(/[\s,]+/).filter(value => sha.test(value)));
+  const automaticImpact = env.ROMANY_AUTOMATIC_IMPACT_ENABLED !== '0';
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   const headers = { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
 
-  async function request(path, { method = 'POST', body, contentType = 'application/json', signal } = {}) {
+  async function request(path, { method = 'POST', body, contentType = 'application/json', signal, additionalHeaders = {} } = {}) {
     const result = await fetchRequest(origin + path, {
-      method, headers: { ...headers, ...(body ? { 'content-type': contentType } : {}), ...(body instanceof Blob ? { 'x-upsert': 'false' } : {}) },
+      method, headers: { ...headers, ...(body ? { 'content-type': contentType } : {}), ...(body instanceof Blob ? { 'x-upsert': 'false' } : {}), ...additionalHeaders },
       ...(body ? { body: body instanceof Blob ? body : JSON.stringify(body) } : {}),
       redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
     });
@@ -54,6 +57,37 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
     const json = await result.json().catch(() => ({}));
     if (!result.ok) throw Error(result.status === 409 ? 'ROMANY_REVIEW_EXISTING_SOURCE' : `ROMANY_REVIEW_RPC_${result.status}`);
     return json;
+  }
+
+  async function recordImpact({ slug, path, receipt, releaseId, confirmedFullList, signal }) {
+    const metadataPath = '/rest/v1/supplier_release_review_impacts';
+    const existing = await request(`${metadataPath}?release_id=eq.${releaseId}&select=release_id`, { method: 'GET', signal });
+    if (!existing.ok) throw Error(`ROMANY_REVIEW_IMPACT_${existing.status}`);
+    if ((await existing.json()).length) return;
+    const dir = await mkdtemp(join(tmpdir(), 'romany-price-impact-'));
+    try {
+      const destination = 'supplier-release-review';
+      const baseline = await request(`/storage/v1/object/authenticated/${destination}/baselines/${baselineDate}/${slug}.tsv.gz`, { method: 'GET', signal });
+      if (!baseline.ok || !baseline.body) throw Error(`ROMANY_REVIEW_BASELINE_${baseline.status}`);
+      const impact = await prepareRomanyImpact({ slug, baseline: baseline.body, candidate: path, receipt, directory: dir, signal });
+      for (const [kind, filePath] of Object.entries(impact.paths)) {
+        if (!filePath || (kind === 'manual' && !impact.summary.uncertain_manual_count)) continue;
+        const name = kind === 'manual' ? 'manual-review' : 'differences';
+        const file = await openAsBlob(filePath, { type: 'application/gzip' });
+        if (file.size > 20_000_000) throw Error('ROMANY_REVIEW_IMPACT_FILE_LIMIT');
+        const uploaded = await request(`/storage/v1/object/${destination}/${releaseId}/${name}.csv.gz`, {
+          body: file, contentType: 'application/gzip', additionalHeaders: { 'x-upsert': 'true' }, signal,
+        });
+        if (!uploaded.ok) throw Error(`ROMANY_REVIEW_IMPACT_STORAGE_${uploaded.status}`);
+      }
+      const result = await request(`${metadataPath}?on_conflict=release_id`, {
+        body: { ...impact.summary, release_id: releaseId, scope_review_required: !confirmedFullList },
+        additionalHeaders: { Prefer: 'resolution=ignore-duplicates,return=minimal' }, signal,
+      });
+      if (!result.ok) throw Error(`ROMANY_REVIEW_IMPACT_${result.status}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   return async (directory, signal) => {
@@ -68,16 +102,17 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
         const reviewFile = join(snapshot, 'staging-review.json');
         if (!receipt || receipt.brand !== target.name || receipt.sha256 !== current.sha256) continue;
         const previous = await readJson(reviewFile);
-        const confirmedFullList = confirmedFullLists.has(current.sha256);
-        const reconsider = previous?.reason === 'full_list_unconfirmed' && confirmedFullList;
+        const confirmedFullList = confirmedFullLists.has(current.sha256) && !receipt.requiresReview;
+        const reconsider = previous?.status === 'held_for_source_review' &&
+          (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList));
         if (previous && !reconsider) continue;
         const known = previouslyReviewed.get(current.sha256);
         let review;
         if (known) {
           review = { status: 'already_reviewed_in_staging', releaseId: known, published: false };
-        } else if (receipt.requiresReview || !receipt.candidateRows) {
+        } else if (!receipt.candidateRows || (!automaticImpact && receipt.requiresReview)) {
           review = { status: 'held_for_source_review', published: false };
-        } else if (!confirmedFullList) {
+        } else if (!confirmedFullList && !automaticImpact) {
           review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
         } else {
           const path = join(snapshot, 'review', 'candidate.csv');
@@ -89,7 +124,7 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
             input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
             input_file_name: `Romany-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
             input_checksum_sha256: checksum, input_idempotency_key: `romany-source:${current.sha256}:${checksum}`,
-            input_mode: 'replace', input_source_date: receipt.sourceDate,
+            input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
           }, signal);
           if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
               !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
@@ -102,6 +137,7 @@ export function romanyStagingReview(env, fetchRequest = fetch) {
               throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
             }
           }
+          if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, signal });
           const link = await request('/auth/v1/admin/generate_link', {
             body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
           });
