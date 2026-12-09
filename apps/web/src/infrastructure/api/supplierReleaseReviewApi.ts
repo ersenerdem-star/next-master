@@ -1,5 +1,6 @@
 import {supabaseClient} from './supabaseClient';
 import {getCurrentOrgId} from './organizationApi';
+import {fetchSupplierReleaseImpacts} from './supplierReleaseImpactApi';
 import {parseReleaseAudit, type ReleaseReviewRow, type ReleaseIssueRow} from '../../shared/supplierReleaseReview';
 
 export type ReleaseReviewCursor={createdAt:string;id:string};
@@ -29,9 +30,9 @@ export async function fetchSupplierReleaseReviewPage(cursor:ReleaseReviewCursor|
   const data=releases.data||[];
   // Only this page's pointers: never rely on an unpaged, possibly capped list.
   const ids=data.slice(0,25).map(r=>r.id);
-  const pointers=ids.length ? await supabaseClient.from('supplier_current_price_pointers')
+  const [pointers, impacts] = await Promise.all([ids.length ? supabaseClient.from('supplier_current_price_pointers')
     .select('release_id,supplier_price_publications!inner(status)').eq('organization_id',org).in('release_id',ids).abortSignal(signal)
-    : {data:[],error:null};
+    : {data:[],error:null}, fetchSupplierReleaseImpacts(ids, signal)]);
   if(pointers.error) throw new Error('Release review status could not be verified.');
   const current=new Set((pointers.data||[]).filter(p=>{
     const publication=p.supplier_price_publications as unknown as {status:string}|{status:string}[];
@@ -47,7 +48,7 @@ export async function fetchSupplierReleaseReviewPage(cursor:ReleaseReviewCursor|
       acceptedRows:countOrNull(r.accepted_rows),rejectedRows:countOrNull(r.rejected_rows),
       warningRows:countOrNull(r.warning_rows),conflictRows:countOrNull(r.conflict_rows),
       errorCode:textOrNull(r.error_code),errorMessage:textOrNull(r.error_message),
-      audit:parseReleaseAudit(r.brand_identity_audit,r.brand_id),current:current.has(r.id)};
+      audit:parseReleaseAudit(r.brand_identity_audit,r.brand_id),current:current.has(r.id),impact:impacts.get(r.id)};
   });
   const last=rows.at(-1);
   return {rows,next:data.length>25 && last ? {id:last.id,createdAt:last.createdAt} : null};

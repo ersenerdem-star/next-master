@@ -6,8 +6,12 @@ import {translateInterfaceText} from '../../i18n/interfaceMessages';
 import {Button} from '../../presentation/components/common/Button';
 import {supplierProcessingInterruptedMessage} from '../../shared/supplierUploadProtocol';
 import {SupplierReleaseActionPanel} from './SupplierReleaseActionPanel';
+import {SupplierReleaseImpactPanel} from './SupplierReleaseImpactPanel';
 
 export function releaseReviewMessage(row:ReleaseReviewRow, tr:boolean) {
+  if (row.impact?.manual_review_required) return tr
+    ? 'Kaynağı belirsiz eski fiyat kayıtları incelemede. Bu adayın yayını bekletiliyor.'
+    : 'Existing price records with unverified sources are under review. Publication of this candidate is blocked.';
   if(releaseReviewState(row)==='processing_interrupted')return `${row.brand} / ${row.supplier}: ${supplierProcessingInterruptedMessage(tr,row.errorMessage)}`;
   const evidence=row.audit?.brands.map(b=>`${b.name}: ${b.matches.toLocaleString(tr?'tr-TR':'en-US')} (${b.percent}%)`).join('; ');
   const counts=typeof row.acceptedRows==='number'
@@ -61,10 +65,11 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
       {state==='rejected' ? <p>{tr?'Doğru marka ve düzeltilmiş dosyayla yeni yükleme başlatın. Mevcut fiyatlar bu kararla değiştirilmedi.':'Start a new upload with the correct brand and corrected file. This decision did not change existing prices.'}</p> : null}
       {state==='review_required' || state==='unverified' ? <Button variant="secondary" onClick={()=>onDetails(releaseReviewMessage(row,tr))}>{tr?'Uyarıyı aç':'Show warning'}</Button> : null}
       {onIssues && ((row.rejectedRows||0)>0 || (row.conflictRows||0)>0 || (row.warningRows||0)>0) ? <Button variant="secondary" onClick={()=>onIssues(row)}>{tr?'Sorunlu satırları göster':'Show problematic rows'}</Button> : null}
-      {actionsEnabled?<Button variant="secondary" aria-expanded={expanded===row.id} onClick={()=>setExpanded(expanded===row.id?null:row.id)}>
+      {row.impact?<SupplierReleaseImpactPanel key={row.id} impact={row.impact} tr={tr}/>:null}
+      {actionsEnabled&&!row.impact?.manual_review_required?<Button variant="secondary" aria-expanded={expanded===row.id} onClick={()=>setExpanded(expanded===row.id?null:row.id)}>
         {expanded===row.id?(tr?'İncelemeyi kapat':'Close review'):(state==='active'||state==='previous_publication'?(tr?'Yayın ayrıntıları':'Publication details'):(tr?'İncele ve yayınla':'Review and publish'))}
       </Button>:null}
-      {actionsEnabled&&expanded===row.id?<><SupplierReleaseActionPanel releaseId={row.id} tr={tr} onChanged={onChanged}/><SupplierCatalogEnrichmentStatus releaseId={row.id} tr={tr}/></>:null}
+      {actionsEnabled&&!row.impact?.manual_review_required&&expanded===row.id?<><SupplierReleaseActionPanel releaseId={row.id} tr={tr} onChanged={onChanged}/><SupplierCatalogEnrichmentStatus releaseId={row.id} tr={tr}/></>:null}
     </article>;
   })}</div>;
 }

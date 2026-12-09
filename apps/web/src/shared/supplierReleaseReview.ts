@@ -1,5 +1,6 @@
 // Read-only, whitelisted evidence. Never infer publication from "validated".
 import {SUPPLIER_PROCESSING_INTERRUPTED} from './supplierUploadProtocol';
+import type {SupplierReleaseImpact} from '../infrastructure/api/supplierReleaseImpactApi';
 export type ReleaseAudit = {
   checked: boolean; reviewRequired: boolean; totalCodes: number;
   reviewThresholdPercent?: number;
@@ -11,7 +12,7 @@ export type ReleaseReviewRow = {
   createdAt: string; updatedAt: string; totalRows: number; processedRows: number;
   acceptedRows: number | null; rejectedRows: number | null; warningRows: number | null; conflictRows: number | null;
   errorCode: string | null; errorMessage: string | null;
-  audit: ReleaseAudit | null; current: boolean;
+  audit: ReleaseAudit | null; current: boolean; impact?: SupplierReleaseImpact;
 };
 export type ReleaseIssueRow = {
   id: number; sourceRowNumber: number; productCode: string | null; buyPrice: string | null;
@@ -80,6 +81,7 @@ export function releaseReviewState(row:ReleaseReviewRow) {
   if (row.errorCode || row.audit?.reviewRequired) return 'review_required';
   if (['failed','cancelled','superseded','archived'].includes(row.status)) return 'inactive';
   if (row.status==='published') return row.current ? 'active' : 'previous_publication';
+  if (row.impact?.manual_review_required) return 'review_required';
   if (row.status==='staged') return 'staged';
   if (['received','uploaded','parsing','validating'].includes(row.status)) return 'processing';
   if (!row.audit?.checked) return 'unverified';
