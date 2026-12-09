@@ -16,7 +16,7 @@ export type SupplierReleaseImpact = {
 };
 
 export async function fetchSupplierReleaseImpacts(ids: string[], signal: AbortSignal): Promise<Map<string, SupplierReleaseImpact>> {
-  const target = import.meta.env.VITE_SUPABASE_URL?.replace(/\/+$/, '');
+  const target = import.meta.env?.VITE_SUPABASE_URL?.replace(/\/+$/, '');
   if (target !== stagingUrl || ids.length === 0) return new Map();
   const {supabaseClient} = await import('./supabaseClient');
   const {data, error} = await supabaseClient.from('supplier_release_review_impacts').select(
@@ -27,7 +27,7 @@ export async function fetchSupplierReleaseImpacts(ids: string[], signal: AbortSi
 }
 
 export async function downloadSupplierReleaseImpact(releaseId: string, kind: 'differences' | 'manual-review') {
-  if (import.meta.env.VITE_SUPABASE_URL?.replace(/\/+$/, '') !== stagingUrl ||
+  if (import.meta.env?.VITE_SUPABASE_URL?.replace(/\/+$/, '') !== stagingUrl ||
       !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(releaseId)) {
     throw new Error('Supplier release impact download is not available.');
   }
