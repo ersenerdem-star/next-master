@@ -1,10 +1,15 @@
 import {useState} from 'react';
-import {downloadSupplierReleaseImpact, type SupplierReleaseImpact} from '../../infrastructure/api/supplierReleaseImpactApi';
+import {approveSupplierReleasePriceReview,downloadSupplierReleaseImpact, type SupplierReleaseImpact} from '../../infrastructure/api/supplierReleaseImpactApi';
 import {Button} from '../../presentation/components/common/Button';
 
-export function SupplierReleaseImpactPanel({impact, tr}: {impact: SupplierReleaseImpact; tr: boolean}) {
+export function SupplierReleaseImpactPanel({impact, tr, canApprove, onChanged}: {
+  impact: SupplierReleaseImpact; tr: boolean; canApprove: boolean; onChanged?: () => void;
+}) {
   const [downloading, setDownloading] = useState(false);
   const [downloadFailed, setDownloadFailed] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approvalFailed, setApprovalFailed] = useState(false);
+  const [approvedNow, setApprovedNow] = useState(false);
   const locale = tr ? 'tr-TR' : 'en-US';
   const heading = tr ? 'Fiyat farkları' : 'Price differences';
   const price = (value: string | null) => value === null ? '—' : Number(value).toLocaleString(locale, {
@@ -17,9 +22,19 @@ export function SupplierReleaseImpactPanel({impact, tr}: {impact: SupplierReleas
   async function download(kind: 'differences' | 'manual-review') {
     setDownloadFailed(false);
     setDownloading(true);
-    try { await downloadSupplierReleaseImpact(impact.release_id, kind); }
+    try { await downloadSupplierReleaseImpact(impact.release_id, kind, impact.file_format); }
     catch { setDownloadFailed(true); }
     finally { setDownloading(false); }
+  }
+  async function approve() {
+    setApprovalFailed(false);
+    setApproving(true);
+    try {
+      await approveSupplierReleasePriceReview(impact.release_id);
+      setApprovedNow(true);
+      onChanged?.();
+    } catch { setApprovalFailed(true); }
+    finally { setApproving(false); }
   }
 
   return <section className="list-stack" aria-label={heading}>
@@ -36,9 +51,15 @@ export function SupplierReleaseImpactPanel({impact, tr}: {impact: SupplierReleas
     </div>
     <h3>{tr ? 'Manuel fiyat incelemesi' : 'Manual price review'}</h3>
     {impact.uncertain_manual_count > 0 ? <p role="status">{tr
-      ? `${impact.uncertain_manual_count.toLocaleString(locale)} eski kaydın fiyatı değişiyor veya parça aday dosyada bulunmuyor. Bu kayıtlarda manuel giriş ile eski toplu yükleme ayırt edilemiyor. Kayıtlar kaynak incelemesine ayrıldı ve yayın bekletiliyor.`
-      : `${impact.uncertain_manual_count.toLocaleString(locale)} existing prices changed or their parts are absent from the candidate. Their records do not identify manual entries separately from past bulk uploads. They are held for source review and publication is blocked.`}</p>
+      ? `${impact.uncertain_manual_count.toLocaleString(locale)} eski Romany kaydının fiyatı değişiyor veya parça aday dosyada bulunmuyor. Eski kayıtlarda fiyatın elle girilip girilmediği kayıtlı değil.`
+      : `${impact.uncertain_manual_count.toLocaleString(locale)} existing Romany prices changed or their parts are absent from the candidate. The old records do not identify manual entries.`}</p>
       : <p>{tr ? 'Bu tedarikçi ve marka kapsamında etkin eski fiyat kaydı bulunmadı.' : 'No active legacy price records were found for this supplier and brand.'}</p>}
+    {impact.approved_at || approvedNow ? <p role="status">{tr ? 'Fiyat incelemesi onaylandı. Fiyat yayını için ayrıca onay gerekir.' : 'Price review approved. Publication requires separate approval.'}</p> : null}
+    {impact.scope_review_required ? <p role="status">{tr ? 'Tam liste kapsamı doğrulanana kadar aday dosyadaki eksik parçalar mevcut listeden çıkarılmaz ve yayın bekler.' : 'Publication stays on hold until full-list scope is verified. Parts absent from the candidate are retained.'}</p> : null}
+    {canApprove && impact.manual_review_required && !approvedNow ? <Button variant="secondary" disabled={approving} onClick={() => void approve()}>
+      {tr ? 'Fiyat incelemesini onayla' : 'Approve price review'}
+    </Button> : null}
+    {approvalFailed ? <p role="alert">{tr ? 'Fiyat incelemesi onayı doğrulanamadı.' : 'Price review approval could not be confirmed.'}</p> : null}
     {impact.preview_rows.length > 0 ? <div className="table-wrap">
       <table className="data-table">
         <caption>{tr ? 'Fiyat farklarından örnekler' : 'Sample price differences'}</caption>

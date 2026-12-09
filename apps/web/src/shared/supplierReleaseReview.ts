@@ -81,7 +81,7 @@ export function releaseReviewState(row:ReleaseReviewRow) {
   if (row.errorCode || row.audit?.reviewRequired) return 'review_required';
   if (['failed','cancelled','superseded','archived'].includes(row.status)) return 'inactive';
   if (row.status==='published') return row.current ? 'active' : 'previous_publication';
-  if (row.impact?.manual_review_required) return 'review_required';
+  if (row.impact?.manual_review_required || row.impact?.scope_review_required) return 'review_required';
   if (row.status==='staged') return 'staged';
   if (['received','uploaded','parsing','validating'].includes(row.status)) return 'processing';
   if (!row.audit?.checked) return 'unverified';
