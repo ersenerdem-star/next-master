@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createGzip } from 'node:zlib';
+import { normalizeRomanyCode } from './romany-brand-code.mjs';
 
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
 const bucket = 'supplier-release-review';
@@ -23,9 +24,8 @@ function validManifest(value) {
     Number.isSafeInteger(value.rowCount) && value.rowCount > 0;
 }
 
-function normalized(code) { return code.replace(/\s+/g, '').toUpperCase(); }
 
-export function createRomanyBaselineSync(requestStage, fetchProduction = fetch) {
+export function createRomanyBaselineSync(requestStage, fetchProduction = fetch, sourceList = sources) {
   return async (signal) => {
     const config = await requestStage('/rest/v1/romany_production_baseline_config?singleton=eq.true&select=reader_secret,production_public_key',
       { method: 'GET', signal });
@@ -81,7 +81,7 @@ export function createRomanyBaselineSync(requestStage, fetchProduction = fetch) 
           if (!Array.isArray(rows) || rows.length === 0 || rows.length > 16000) throw Error('ROMANY_BASELINE_ROW_COUNT');
           for (const [key, code, cents] of rows) {
             if (typeof key !== 'string' || typeof code !== 'string' || !key || key.length > 200 ||
-                /[\r\n\t]/.test(code) || key !== normalized(code) ||
+                /[\r\n\t]/.test(code) || key !== normalizeRomanyCode(code, slug) ||
                 Buffer.compare(Buffer.from(after), Buffer.from(key)) >= 0 ||
                 !Number.isSafeInteger(cents) || cents <= 0) throw Error('ROMANY_BASELINE_ROW_INVALID');
             if (!gzip.write(`${key}\t${code}\t${cents}\n`)) await once(gzip, 'drain');
@@ -109,7 +109,7 @@ export function createRomanyBaselineSync(requestStage, fetchProduction = fetch) 
     }
 
     const usable = new Map();
-    for (const slug of sources) {
+    for (const slug of sourceList) {
       signal.throwIfAborted();
       try {
         const current = await readProduction({ input_source: slug });

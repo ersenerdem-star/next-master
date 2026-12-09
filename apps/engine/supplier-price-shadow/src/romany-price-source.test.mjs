@@ -11,6 +11,28 @@ import { romanyStagingReview } from './romany-staging-review.mjs';
 import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
+test('a shared workbook yields only the selected brand and preserves MOQ on the candidate', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-brand-split-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Price list');
+  sheet.addRows([['TecDoc No.','Brand','MOQ','PRICE_EUR'],['0003','LUK',2,7.125],['X','FAG',4,18],['0004','LUK',1,0]]);
+  const source = join(root, 'source.xlsx');
+  await workbook.xlsx.writeFile(source);
+  const profile = {
+    headers: ['TECDOC NO.', 'BRAND', 'MOQ', 'PRICE_EUR'],
+    code: 'TECDOC NO.', moq: 'MOQ', brandValues: ['LUK'], allowedBrands: ['LUK', 'FAG'],
+  };
+  const outputDirectory = join(root, 'review');
+  const result = await prepareRomanyWorkbook(source, { profile, brand: 'LUK', sourceDate: '2026-12-09', outputDirectory });
+  assert.equal(result.candidateRows, 1);
+  assert.equal(result.excludedRows, 1);
+  assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n0003,7.13,2\n');
+  sheet.addRow(['UNKNOWN','DS',1,3]);
+  await workbook.xlsx.writeFile(source);
+  await assert.rejects(prepareRomanyWorkbook(source, { profile, brand: 'LUK', sourceDate: '2026-12-09', outputDirectory: join(root, 'wrong') }), /ROMANY_UNEXPECTED_BRAND/);
+});
+
 test('all sheets are scanned and competing prices retain both source locations', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'romany-workbook-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -110,7 +110,7 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
       const calendar = Object.fromEntries(config.sourceCalendar.formatToParts(modified).map(({ type, value }) => [type, value]));
       const sourceDate = `${calendar.year}-${calendar.month}-${calendar.day}`;
       const prepared = await prepare(file, {
-        brand: source.brand, sourceDate, outputDirectory: join(working, 'review'), retainInspectionDatabase: false,
+        brand: source.brand, sourceDate, outputDirectory: join(working, 'review'), retainInspectionDatabase: false, profile: source.profile,
       });
       receipt = { fileName: source.name, modifiedAt, sha256, bytes, ...prepared };
       await writeFile(join(working, 'receipt.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
@@ -137,10 +137,10 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
 }
 
 export async function collectRomanySources(config, {
-  fetchFile = fetch, prepare = prepareRomanyWorkbook, signal = new AbortController().signal,
+  fetchFile = fetch, prepare = prepareRomanyWorkbook, signal = new AbortController().signal, sourceList = sources,
 } = {}) {
   const results = [];
-  for (const source of sources) {
+  for (const source of sourceList) {
     signal.throwIfAborted();
     try {
       results.push(await collectFile(config, source, { fetchFile, prepare, signal }));

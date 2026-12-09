@@ -6,18 +6,18 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { join } from 'node:path';
 import { parseCsvRows } from './streaming-csv.mjs';
+import { normalizeRomanyCode } from './romany-brand-code.mjs';
 
 export const baselineDate = '2026-12-09';
 const baselineRows = { nissens: 9589, vag: 1615023, mercedes: 1443855 };
 const headings = 'Durum;Parça kodu;Mevcut EUR;Aday EUR;Fark EUR\n';
 const labels = { added: 'Yeni ürün', removed: 'Yeni dosyada bulunmuyor', increased: 'Fiyat artışı', decreased: 'Fiyat düşüşü' };
-const normalize = code => code.replace(/\s+/g, '').toUpperCase();
 const compare = (left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right));
 const decimal = value => value === null ? null : (value / 100).toFixed(2);
 const csv = value => `"${String(value ?? '').replaceAll('"', '""')}"`;
 const safeCell = value => /^[\s]*[=+@-]/.test(value) ? "'" + value : value;
 
-async function* readBaseline(body, expected, signal) {
+async function* readBaseline(body, expected, signal, slug) {
   const gunzip = createGunzip();
   const reading = pipeline(Readable.fromWeb(body), gunzip, { signal });
   reading.catch(() => {});
@@ -29,7 +29,7 @@ async function* readBaseline(body, expected, signal) {
       signal.throwIfAborted();
       const [key, code, price, extra] = line.split('\t');
       const cents = Number(price);
-      if (!code || key !== normalize(code) || !/^\d+$/.test(price ?? '') || extra !== undefined ||
+      if (!code || key !== normalizeRomanyCode(code, slug) || !/^\d+$/.test(price ?? '') || extra !== undefined ||
           !Number.isSafeInteger(cents) || cents <= 0 || (previous !== null && compare(previous, key) >= 0)) {
         throw Error('ROMANY_REVIEW_BASELINE_FORMAT');
       }
@@ -46,7 +46,7 @@ async function* readBaseline(body, expected, signal) {
   }
 }
 
-async function* readCandidate(path, expected, signal) {
+async function* readCandidate(path, expected, signal, slug) {
   let previous = null;
   let count = 0;
   const input = createReadStream(path, { signal });
@@ -54,7 +54,7 @@ async function* readCandidate(path, expected, signal) {
     for await (const { row } of parseCsvRows(input)) {
       signal.throwIfAborted();
       const code = row.product_code;
-      const key = normalize(code);
+      const key = normalizeRomanyCode(code, slug);
       const cents = Number(row.buy_price.replace('.', ''));
       if (!key || !/^\d+\.\d{2}$/.test(row.buy_price) || !Number.isSafeInteger(cents) ||
           cents <= 0 || (previous !== null && compare(previous, key) >= 0)) throw Error('ROMANY_REVIEW_CANDIDATE_FORMAT');
@@ -87,8 +87,8 @@ export async function prepareRomanyImpact({
   const paths = { differences: join(directory, 'differences.csv.gz'), manual: legacy ? join(directory, 'manual-review.csv.gz') : null };
   const differences = gzipFile(paths.differences, signal);
   const manual = paths.manual && gzipFile(paths.manual, signal);
-  const oldRows = readBaseline(baseline, expectedBaseline, signal);
-  const newRows = readCandidate(candidate, receipt.candidateRows, signal);
+  const oldRows = readBaseline(baseline, expectedBaseline, signal, slug);
+  const newRows = readCandidate(candidate, receipt.candidateRows, signal, slug);
   const counts = { added: 0, removed: 0, increased: 0, decreased: 0 };
   const previews = { removed: [], increased: [], decreased: [], added: [] };
   let uncertain = 0;
