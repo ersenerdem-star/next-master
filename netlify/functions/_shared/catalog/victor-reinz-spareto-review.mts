@@ -35,3 +35,18 @@ export async function readVictorReinzSparetoObservation(
   replacements:[],
  };
 }
+
+export function reuseRecentVictorReinzObservation({
+ receipt,code,sourceUrl,expectedEan,priorJobId,now=Date.now(),
+}: {receipt:any;code:string;sourceUrl:string;expectedEan:string;priorJobId:string;now?:number}){
+ const previous=receipt?.observation;
+ const age=now-Date.parse(previous?.observedAt??'');
+ if(receipt?.state!=='reviewed'||previous?.brand!=='Victor Reinz'||previous.code!==code
+   ||previous.sourceKey!==VICTOR_REINZ_SPARETO_SOURCE||previous.sourceUrl!==sourceUrl
+   ||previous.canonicalWrite!==false||previous.unavailable||!expectedEan||previous.sourceFields?.ean!==expectedEan
+   ||!/^[a-f0-9]{64}$/.test(previous.fingerprint??'')||!Number.isFinite(age)||age<0||age>60*60*1000){
+  return null;
+ }
+ const {wilminkReview:_,...spareto}=previous;
+ return {...spareto,primaryEvidence:{mode:'recent_review',jobId:priorJobId}};
+}

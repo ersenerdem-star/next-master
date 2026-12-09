@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readVictorReinzSparetoObservation,validateVictorReinzSparetoItem}
+import {readVictorReinzSparetoObservation,reuseRecentVictorReinzObservation,validateVictorReinzSparetoItem}
  from '../../netlify/functions/_shared/catalog/victor-reinz-spareto-review.mts';
 
 const code='04-10102-01';
@@ -48,4 +48,19 @@ test('Victor Reinz rejects altered punctuation, unrelated brands and non-exact p
  }
  await assert.rejects(readVictorReinzSparetoObservation({code,sourceUrl},async()=>new Response(product('ELRING'))),
   /SPARETO_EXACT_IDENTITY_MISMATCH/);
+});
+
+test('secondary checks only reuse fresh exact review receipts, never prior Wilmink observations',async()=>{
+ const now=Date.now(),ean='4026635037200';
+ const original=await readVictorReinzSparetoObservation({code,sourceUrl},async()=>new Response(product()));
+ const observation={...original,observedAt:new Date(now-3000).toISOString(),sourceFields:{...original.sourceFields,ean},
+  wilminkReview:{status:'verified'}};
+ const input={receipt:{state:'reviewed',observation},code,sourceUrl,expectedEan:ean,priorJobId:'prior',now};
+ const reused=reuseRecentVictorReinzObservation(input);
+ assert.equal(reused?.sourceFields.ean,ean);
+ assert.deepEqual(reused?.primaryEvidence,{mode:'recent_review',jobId:'prior'});
+ assert.equal(reused?.wilminkReview,undefined);
+ assert.equal(reuseRecentVictorReinzObservation({...input,now:now+61*60*1000}),null);
+ assert.equal(reuseRecentVictorReinzObservation({...input,expectedEan:'4026634293997'}),null);
+ assert.equal(reuseRecentVictorReinzObservation({...input,sourceUrl:sourceUrl+'/changed'}),null);
 });

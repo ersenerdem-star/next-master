@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {exactCatalogCode,CATALOG_FIELDS,planSupplierCatalogEnrichment} from './supplier-enrichment-plan.mjs';
 
 export const WILMINK_SOURCE='wilmink_kolbenschmidt_v1';
+export const WILMINK_VICTOR_REINZ_SOURCE='wilmink_victor_reinz_product_catalog';
 export const WILMINK_SCAN='wilmink-kolbenschmidt-discovery.v1';
 export const WILMINK_BRAND_URL='https://www.wilminkengineparts.com/en/brands/kolbenschmidt';
 const origin='https://www.wilminkengineparts.com';
@@ -23,16 +24,20 @@ export function parseWilminkBrandPage(html,url,expectedBrand='Kolbenschmidt'){
  return {pageUrl:url,page,pageFingerprint:hash(html),urls:entries,nextUrl:next,lastPage:Math.max(page,...links.map(v=>Number(new URL(v).searchParams.get('page')||1)))};
 }
 export function parseWilminkProduct(html,{sourceUrl,expectedCode,expectedBrand='Kolbenschmidt'}={}){
- const source=wilminkSource(expectedBrand);
+ const victorReinz=expectedBrand==='Victor Reinz';
+ const sourceKey=victorReinz?WILMINK_VICTOR_REINZ_SOURCE:wilminkSource(expectedBrand).sourceKey;
+ const matchesBrand=value=>value===expectedBrand||(victorReinz&&value==='Reinz');
  sourceUrl=wilminkProductUrl(sourceUrl);if(typeof html!=='string'||Buffer.byteLength(html)>4*1024*1024)throw Error('WILMINK_RESPONSE_TOO_LARGE');
  const products=[...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].flatMap(m=>{try{const v=JSON.parse(m[1]);return Array.isArray(v)?v:[v];}catch{return [];}}).filter(v=>v?.['@type']==='Product');
  if(products.length!==1)throw Error('WILMINK_EXACT_IDENTITY_INVALID');const p=products[0];
  const specs=section(html,'specs'),rows=[...specs.matchAll(/<tr\b[^>]*>\s*<th\b[^>]*>([\s\S]*?)<\/th>\s*<td\b[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/gi)].map(m=>[text(m[1]),text(m[2])]);
  const get=key=>{const a=uniq(rows.filter(([k])=>k===key).map(([,v])=>v));return a.length===1?a[0]:'';};
  const sku=String(p.sku||'').trim(),code=exactCatalogCode(p.mpn),ean=String(p.gtin||p.gtin13||'').trim();
- if(p.brand?.name!==expectedBrand||get('Brand')!==expectedBrand||!/^WG\d+$/.test(sku)||!new URL(sourceUrl).pathname.endsWith('/'+sku.toLowerCase())||get('Article number')!==sku||!code||code!==exactCatalogCode(get('External article number'))||(expectedCode&&code!==exactCatalogCode(expectedCode))||(get('EAN')&&get('EAN')!==ean)||!/^\d{8,14}$/.test(ean)||wilminkProductUrl(p.offers?.url)!==sourceUrl)throw Error('WILMINK_EXACT_IDENTITY_INVALID');
- const heading=[...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>text(m[1])).find(v=>v.startsWith(expectedBrand+' - '));
- const description=heading?.slice((expectedBrand+' - ').length).trim();if(!description||description.length>500)throw Error('WILMINK_DESCRIPTION_MISSING');
+ if(!matchesBrand(p.brand?.name)||!matchesBrand(get('Brand'))||!/^WG\d+$/.test(sku)||!new URL(sourceUrl).pathname.endsWith('/'+sku.toLowerCase())||get('Article number')!==sku||!code||code!==exactCatalogCode(get('External article number'))||(expectedCode&&code!==exactCatalogCode(expectedCode))||(get('EAN')&&get('EAN')!==ean)||!/^\d{8,14}$/.test(ean)||wilminkProductUrl(p.offers?.url)!==sourceUrl)throw Error('WILMINK_EXACT_IDENTITY_INVALID');
+ const headings=[...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)].map(m=>text(m[1]));
+ const headingBrand=[expectedBrand,...(victorReinz?['Reinz']:[])].find(b=>headings.some(v=>v.startsWith(b+' - ')));
+ const description=headings.find(v=>v.startsWith(headingBrand+' - '))?.slice((headingBrand+' - ').length).trim();
+ if(!description||description.length>500)throw Error('WILMINK_DESCRIPTION_MISSING');
  const fields={description,ean},references=section(html,'references'),oe=references.split(/<h3\b[^>]*>\s*Cross-references\s*<\/h3>/i)[0];
  const oems=uniq([...oe.matchAll(/<span\b[^>]*class=["']search-value["'][^>]*>([\s\S]*?)<\/span>/gi)].map(m=>text(m[1])));if(oems.length&&oems.join('; ').length<=12000)fields.oem_no=oems.join('; ');
  // Product dimensions only. Packaging measurements and unqualified weights
@@ -44,7 +49,7 @@ export function parseWilminkProduct(html,{sourceUrl,expectedCode,expectedBrand='
  const segment={ 'Passenger cars':'pc','Commercial vehicles':'cv','Light commercial vehicles':'lcv','Agricultural machinery':'agriculture','Industrial':'industrial','Marine':'marine' }[get('Vehicle type')];if(segment)fields.market_segment=segment;
  const manufacturer=html.match(/<vehicle-accordion\b[^>]*:manufacturers=["'](.*?)["']/i)?.[1];try{const makes=JSON.parse(decode(manufacturer));if(Array.isArray(makes)&&makes.length<=200){const value=uniq(makes.map(x=>typeof x.name==='string'?x.name.trim():'')).join('; ');if(value&&value.length<=12000)fields.vehicle=value;}}catch{}
  const images=uniq((Array.isArray(p.image)?p.image:[p.image]).filter(v=>typeof v==='string'&&v.startsWith(origin+'/content_resources/images/product-images/')&&v.includes('/'+sku+'/')&&/\.(?:jpe?g|png|webp)$/i.test(v)));
- return {brand:expectedBrand,code,sourceKey:source.sourceKey,authority:'distributor',sourceUrl,sourceSku:sku,exactIdentity:true,fields,
+ return {brand:expectedBrand,code,sourceKey,authority:'distributor',sourceUrl,sourceSku:sku,exactIdentity:true,fields,
   imageCandidate:images.length===1?images[0]:null,technicalAttributes:rows.filter(([k])=>!['Availability','General information'].includes(k)),sourceStatus:get('Article status')||null,
   lifecycle:{checks:{replacement:'unsupported',discontinued:'unsupported'},reviewOnly:true,reason:'Distributor availability, related products and cross-references are not manufacturer lifecycle evidence'},
   fingerprint:hash(html),observedAt:new Date().toISOString()};

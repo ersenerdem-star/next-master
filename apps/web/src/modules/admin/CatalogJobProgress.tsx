@@ -96,8 +96,8 @@ export function CatalogJobProgress({locale,search}:{locale:string;search:string}
  };
  const detailCopy=(row:ProgressRow)=>{
   if(isVictorReinzSpareto(row))return tr
-   ? {what:'Spareto ürün kanıtları parça ve marka eşleşmesiyle kontrol edilir.',where:'Kaynak kontrolü katalog yayını anlamına gelmez. Tanım, GTİP, menşe, OE ve araç bilgileri kanıtlarıyla incelenir; sevkiyat ağırlığı net ağırlık sayılmaz. Görsel ve ürün yaşam durumu ayrıca doğrulanır.',next:nextStep(row)}
-   : {what:'Spareto product evidence is checked against the part number and brand.',where:'A source check does not mean catalog publication. Description, customs code, origin, OE and vehicle information require evidence; shipping weight is not treated as net weight. Images and lifecycle status require separate verification.',next:nextStep(row)};
+   ? {what:'Spareto ürün kanıtları parça ve marka eşleşmesiyle kontrol edilir.',where:'Kaynak kontrolü katalog yayını anlamına gelmez. Tanım, GTİP, menşe, OE ve araç bilgileri kanıtlarıyla incelenir; sevkiyat ağırlığı net ağırlık sayılmaz. Görsel ve ürün yaşam durumu ayrıca doğrulanır. Bağlantısı kayıtlı ürünlerde Wilmink kanıtı ayrıca gösterilir.',next:nextStep(row)}
+   : {what:'Spareto product evidence is checked against the part number and brand.',where:'A source check does not mean catalog publication. Description, customs code, origin, OE and vehicle information require evidence; shipping weight is not treated as net weight. Images and lifecycle status require separate verification. Wilmink evidence is shown separately for products with a configured link.',next:nextStep(row)};
   if(isGknSnapshot(row))return tr
    ? {what:'Onaylı GKN dosyasındaki parça kodları katalogla karşılaştırılır.',where:'Doğrulanan bilgiler katalogdaki boş alanlara işlenir.',next:nextStep(row)}
    : {what:'Part numbers in the approved GKN file are compared with the catalog.',where:'Verified information fills missing fields in the catalog.',next:nextStep(row)};

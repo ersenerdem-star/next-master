@@ -1,5 +1,6 @@
 import {VAG_SPARETO_SOURCE} from './vag-spareto-review.mts';
 import {VICTOR_REINZ_SPARETO_LISTING,VICTOR_REINZ_SPARETO_SOURCE} from './victor-reinz-spareto-review.mts';
+import {WILMINK_VICTOR_REINZ_SOURCE} from './wilmink-kolbenschmidt.mjs';
 import {MONROE_TECALLIANCE_SOURCE,MONROE_TECALLIANCE_URL} from './tecalliance-sync.mts';
 import {wilminkSupportDefinition} from './wilmink-sources.mjs';
 import {normalizeBrandKey} from './brand-standardization.mts';
@@ -46,7 +47,8 @@ export function brandEngineForSource(brand:string,sourceKey?:string){
  if(brand==='VAG'&&sourceKey===VAG_SPARETO_SOURCE)return {brand,family:'vag_spareto_review',engineName:'Spareto · Volkswagen AG',sourceKey,
   sourceUrl:'https://spareto.com/',reader:true,workflow:'brand',authority:'secondary'};
  if(brand==='Victor Reinz'&&sourceKey===VICTOR_REINZ_SPARETO_SOURCE)return {brand,family:'victor_reinz_spareto_review',engineName:'Spareto · Victor Reinz',sourceKey,
-  sourceUrl:VICTOR_REINZ_SPARETO_LISTING,reader:true,workflow:'brand',authority:'secondary'};
+  sourceUrl:VICTOR_REINZ_SPARETO_LISTING,reader:true,workflow:'brand',authority:'secondary',
+  secondarySources:[{sourceKey:WILMINK_VICTOR_REINZ_SOURCE,label:'Wilmink',url:'https://www.wilminkengineparts.com/en/brands/victor-reinz'}]};
  const helper=wilminkSupportDefinition(brand,sourceKey);if(!helper)throw Error('BRAND_SOURCE_CONFIGURATION_CHANGED');return helper;
 }
 export function assertBrandEngineSource(source:any,brand:string,{publish=false,sourceKey=undefined as string|undefined}={}){
