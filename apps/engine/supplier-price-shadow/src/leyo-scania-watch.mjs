@@ -25,7 +25,8 @@ const shaPattern = /^[0-9a-f]{64}$/;
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 export function leyoFolderUrl(raw) {
-  const url = new URL(raw);
+  let url;
+  try { url = new URL(raw); } catch { throw Error('LEYO_FOLDER_URL_REQUIRED'); }
   if (url.origin !== 'https://www.dropbox.com' || url.username || url.password || url.hash ||
       !/^\/scl\/fo\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ||
       !/^[A-Za-z0-9]+$/.test(url.searchParams.get('rlkey') ?? '')) throw Error('LEYO_FOLDER_URL_REQUIRED');
@@ -88,9 +89,11 @@ async function readJson(path) {
 }
 
 function stagingRequest(key, signal) {
-  return async path => {
+  return async (path, body) => {
     const response = await fetch(staging + path, {
-      headers: { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
+      headers: { apikey: key, ...(body && { 'content-type': 'application/json' }),
+        ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) },
       redirect: 'error', signal,
     });
     if (!response.ok) throw Error(`LEYO_STAGING_READ_${response.status}`);
@@ -188,16 +191,14 @@ async function collect(env, url, root, signal) {
     }
     const checksum = createHash('sha256').update(await readFile(join(snapshot, 'review', 'candidate.csv'))).digest('hex');
     const requestStage = stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal);
-    const receiptKey = encodeURIComponent(`leyo-source:${slug}:${sourceSha}:${checksum}`);
-    const matches = await requestStage(`/rest/v1/supplier_price_upload_sessions?idempotency_key=eq.${receiptKey}&select=release_id,status`);
-    if (matches.length > 1) throw Error('LEYO_EXISTING_UPLOAD_SCOPE');
-    if (matches[0]?.status === 'uploaded') {
-      const [existing] = await requestStage(`/rest/v1/supplier_price_releases?id=eq.${matches[0].release_id}&select=id,status,mode,published_at`);
-      if (existing && ['uploaded', 'parsing', 'validated', 'published', 'superseded'].includes(existing.status) && existing.mode === 'merge') {
-        await rememberLatest();
-        await writeFile(join(snapshot, 'staging-review.json'), JSON.stringify({ status: 'already_reviewed', releaseId: existing.id }), { mode: 0o600 });
-        return log('unchanged', { sourceDate: date });
-      }
+    const existing = await requestStage('/rest/v1/rpc/find_leyo_scania_staging_receipt', {
+      input_idempotency_key: `leyo-source:${slug}:${sourceSha}:${checksum}`,
+    });
+    if (existing?.releaseId) {
+      await rememberLatest();
+      await writeFile(join(snapshot, 'staging-review.json'),
+        JSON.stringify({ status: 'already_reviewed', releaseId: existing.releaseId }), { mode: 0o600 });
+      return log('unchanged', { sourceDate: date, releaseId: existing.releaseId });
     }
 
     const suppliedBaseline = await getBaseline(requestStage, signal);
