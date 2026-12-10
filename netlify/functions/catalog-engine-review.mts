@@ -2,6 +2,7 @@ import type { Config } from '@netlify/functions';
 import { createClient } from '@supabase/supabase-js';
 import { requireCallerProfile } from './_shared/auth.mts';
 import { json, readJson, HttpRequestError } from './_shared/http.mts';
+import { WILMINK_VICTOR_REINZ_SOURCE } from './_shared/catalog/wilmink-kolbenschmidt.mjs';
 
 export default async (req: Request) => {
   if (!['GET', 'POST'].includes(req.method)) return json({ error: 'Method not allowed' }, 405);
@@ -27,7 +28,11 @@ export default async (req: Request) => {
         input_limit: limit, input_offset: offset,
       });
       if (error) throw error;
-      const items = (data?.items || []).map((item: Record<string, unknown>) => ({ ...item, engine: 'brand' }));
+      const items = (data?.items || []).map((item: Record<string, unknown>) => ({
+        ...item,
+        engine: 'brand',
+        ...(item.sourceKey === WILMINK_VICTOR_REINZ_SOURCE ? { canApprove: false } : {}),
+      }));
       let total = Number(data?.total || 0);
       if (['Elring', 'ZF', 'Sachs', 'Boge', 'TRW', 'Lemforder', 'Wabco'].includes(brand)) {
         const legacy = await db.rpc('get_catalog_legacy_engine_review_queue', {

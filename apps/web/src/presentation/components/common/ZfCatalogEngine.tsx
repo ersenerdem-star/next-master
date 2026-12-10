@@ -147,6 +147,9 @@ export function ZfCatalogEngine({brand,defaultCode='',onClose,onPublished,engine
       {href?<a href={href} target="_blank" rel="noreferrer">{code}</a>:code} · {explain(item.reason)}
      </li>;})}
     </ul></details>:null}
+    {data.discovery.held>0?<p><a href={`/catalog/observation-review?brand=${encodeURIComponent(brand)}`}>
+     {tr?'Gözlem İncelemesini aç':'Open Observation Review'}
+    </a></p>:null}
    </>:data?<p role="status">{tr?'Henüz tarama kaydı yok.':'No discovery runs yet.'}</p>:null}
    <Button variant="secondary" busy={busy} onClick={()=>{setBusy(true);void load().finally(()=>setBusy(false));}}>{tr?'Durumu yenile':'Refresh status'}</Button>
   </section>:null}

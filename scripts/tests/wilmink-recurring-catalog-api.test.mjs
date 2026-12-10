@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import handler from '../../netlify/functions/catalog-brand.mts';
+import reviewHandler from '../../netlify/functions/catalog-engine-review.mts';
 
 const organization = '11111111-1111-1111-1111-111111111111';
 const account = '22222222-2222-2222-2222-222222222222';
@@ -85,4 +86,27 @@ test('support status exposes the real recurring page and the review-only child m
  assert.equal(payload.discovery.recurring,true);
  assert.equal(payload.discovery.currentPage,42);
  assert.equal(payload.jobs[0].manifest.wilmink_recurring,true);
+});
+
+
+test('Victor Reinz discovery exposes an evidence review without a catalog approval action',async t=>{
+ const previous=globalThis.Netlify;
+ globalThis.Netlify={env:{get:name=>name==='SUPABASE_URL'?'https://catalog-test.example.invalid':'test-key'}};
+ t.after(()=>{if(previous===undefined)delete globalThis.Netlify;else globalThis.Netlify=previous;});
+ const sourceKey='wilmink_victor_reinz_product_catalog';
+ t.mock.method(globalThis,'fetch',async(input)=>{
+  const url=new URL(String(input));
+  assert.equal(url.hostname,'catalog-test.example.invalid');
+  if(url.pathname==='/auth/v1/user')return Response.json({id:account});
+  if(url.pathname==='/rest/v1/profiles')return Response.json([{id:account,role:'superadmin',organization_id:organization,is_active:true}]);
+  if(url.pathname==='/rest/v1/rpc/get_catalog_engine_review_queue')return Response.json({total:2,items:[
+   {sourceKey,canApprove:true},{sourceKey:'another_source',canApprove:true},
+  ]});
+  throw Error('Unexpected request '+url.pathname);
+ });
+ const response=await reviewHandler(new Request('https://portal.example/api/catalog/engine-review?brand=Victor%20Reinz',{
+  headers:{authorization:'Bearer test-token'},
+ }));
+ assert.equal(response.status,200);
+ assert.deepEqual((await response.json()).items.map(item=>item.canApprove),[false,true]);
 });
