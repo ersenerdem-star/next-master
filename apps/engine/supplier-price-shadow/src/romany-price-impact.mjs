@@ -80,11 +80,11 @@ async function write(stream, data) {
 }
 
 export async function prepareRomanyImpact({
-  slug, baseline, candidate, receipt, directory, signal,
+  slug, baseline, candidate, receipt, directory, signal, manualCodes,
   expectedBaseline = baselineRows[slug], baselineKind = slug === 'nissens' ? 'legacy' : 'published', comparedOn = baselineDate,
 }) {
   const legacy = baselineKind === 'legacy';
-  const paths = { differences: join(directory, 'differences.csv.gz'), manual: legacy ? join(directory, 'manual-review.csv.gz') : null };
+  const paths = { differences: join(directory, 'differences.csv.gz'), manual: legacy || manualCodes?.size ? join(directory, 'manual-review.csv.gz') : null };
   const differences = gzipFile(paths.differences, signal);
   const manual = paths.manual && gzipFile(paths.manual, signal);
   const oldRows = readBaseline(baseline, expectedBaseline, signal, slug);
@@ -112,7 +112,7 @@ export async function prepareRomanyImpact({
         counts[change] += 1;
         if (previews[change].length < 3) previews[change].push(item);
         await write(differences.gzip, line);
-        if (manual && before) { await write(manual.gzip, line); uncertain += 1; }
+        if (manual && (legacy && before || manualCodes?.has((after ?? before).key))) { await write(manual.gzip, line); uncertain += 1; }
       }
       if (order <= 0) old = await oldRows.next();
       if (order >= 0) next = await newRows.next();

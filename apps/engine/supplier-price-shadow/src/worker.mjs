@@ -290,7 +290,7 @@ async function main() {
       maxConcurrentQueueDispatches:1,logLevel:'error',logger:serviceLogger()} : {}),
   });
   let launched = false;
-  let service,closeHealth,stop,shutdownDeadline,romanyWatcher;
+  let service,closeHealth,stop,shutdownDeadline,romanyWatcher,leyoWatcher;
   try {
     requireRecoveryTestHook({ enabled: process.env.SUPPLIER_PRICE_RECOVERY_TEST_PAUSE_AFTER_STAGE === "1",
       releaseId, supabaseUrl: SUPABASE_URL, canSend: typeof process.send === "function" });
@@ -362,9 +362,21 @@ async function main() {
           if (code !== 0 && !signal) console.error(JSON.stringify({ stage: 'romany-download', status: 'stopped' }));
         });
       }
+      if (process.env.LEYO_SOURCE_ENABLED === '1' && config.environment === 'staging') {
+        leyoWatcher = spawn(process.execPath, [fileURLToPath(new URL('./leyo-scania-watch.mjs', import.meta.url))], {
+          env: { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY, LEYO_DROPBOX_URL: process.env.LEYO_DROPBOX_URL,
+            LEYO_SOURCE_DIRECTORY: process.env.LEYO_SOURCE_DIRECTORY },
+          stdio: ['ignore', 'inherit', 'inherit'],
+        });
+        leyoWatcher.on('error', () => console.error(JSON.stringify({ stage: 'leyo-scania-watch', status: 'startup_failed' })));
+        leyoWatcher.on('exit', (code, signal) => {
+          if (code !== 0 && !signal) console.error(JSON.stringify({ stage: 'leyo-scania-watch', status: 'stopped' }));
+        });
+      }
       stop=()=>{
         service.stop();
         romanyWatcher?.kill();
+        leyoWatcher?.kill();
         // Stop intake immediately; allow bounded completion. If source I/O or
         // shutdown stalls, exit non-successfully and preserve SQL leases/history
         // for the SAME executor/database to recover. Never reset/re-upload.
@@ -438,6 +450,7 @@ async function main() {
     if(stop){process.off('SIGINT',stop);process.off('SIGTERM',stop);}
     service?.stop();
     if (romanyWatcher && !romanyWatcher.killed) romanyWatcher.kill();
+    if (leyoWatcher && !leyoWatcher.killed) leyoWatcher.kill();
     if (launched) await DBOS.shutdown({ deregister: !serviceMode, workflowCompletionTimeoutMS: config?.shutdownMs||5000 });
     if(closeHealth)await closeHealth();
     clearTimeout(shutdownDeadline);

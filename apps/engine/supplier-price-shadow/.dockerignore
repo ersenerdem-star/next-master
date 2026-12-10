@@ -15,6 +15,7 @@ src/**
 !src/romany-price-workbook.mjs
 !src/leyo-price-workbook.mjs
 !src/leyo-scania-staging.mjs
+!src/leyo-scania-watch.mjs
 !src/romany-price-impact.mjs
 !src/romany-baseline-sync.mjs
 !src/romany-brand-code.mjs

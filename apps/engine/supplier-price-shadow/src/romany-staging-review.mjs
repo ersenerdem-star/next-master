@@ -106,7 +106,7 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
       baseline = response.body;
     }
     return prepareRomanyImpact({
-      slug, baseline, candidate: path, receipt, directory: dir, signal,
+      slug, baseline, candidate: path, receipt, directory: dir, signal, manualCodes: suppliedBaseline?.manualCodes,
       ...(manifest && { expectedBaseline: manifest.rowCount, baselineKind: manifest.kind, comparedOn: manifest.date }),
     });
   }
