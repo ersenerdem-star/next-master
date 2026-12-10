@@ -363,14 +363,14 @@ async function main() {
         });
       }
       if (process.env.LEYO_SOURCE_ENABLED === '1' && config.environment === 'staging') {
-        leyoWatcher = spawn(process.execPath, [fileURLToPath(new URL('./leyo-scania-watch.mjs', import.meta.url))], {
+        leyoWatcher = spawn(process.execPath, [fileURLToPath(new URL('./leyo-price-watch.mjs', import.meta.url))], {
           env: { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY, LEYO_DROPBOX_URL: process.env.LEYO_DROPBOX_URL,
             LEYO_SOURCE_DIRECTORY: process.env.LEYO_SOURCE_DIRECTORY },
           stdio: ['ignore', 'inherit', 'inherit'],
         });
-        leyoWatcher.on('error', () => console.error(JSON.stringify({ stage: 'leyo-scania-watch', status: 'startup_failed' })));
+        leyoWatcher.on('error', () => console.error(JSON.stringify({ stage: 'leyo-price-watch', status: 'startup_failed' })));
         leyoWatcher.on('exit', (code, signal) => {
-          if (code !== 0 && !signal) console.error(JSON.stringify({ stage: 'leyo-scania-watch', status: 'stopped' }));
+          if (code !== 0 && !signal) console.error(JSON.stringify({ stage: 'leyo-price-watch', status: 'stopped' }));
         });
       }
       stop=()=>{

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
-import { leyoFolderUrl, selectScaniaWorkbook } from './leyo-scania-watch.mjs';
+import { leyoFolderUrl, selectLeyoWorkbook } from './leyo-price-watch.mjs';
 import { prepareRomanyImpact } from './romany-price-impact.mjs';
 
 test('recognizes only the newest unambiguous Scania workbook at the folder root', () => {
@@ -14,9 +14,12 @@ test('recognizes only the newest unambiguous Scania workbook at the folder root'
     file('Scania_2026-12-10.xlsx'), latest, file('Last Minute Offer_2026-12-13.xlsx'),
     file('Other/Scania_2026-12-24.xlsx'), file('Scania_2026-02-30.xlsx'),
   ];
-  assert.equal(selectScaniaWorkbook(candidates).entry, latest);
-  assert.throws(() => selectScaniaWorkbook([...candidates,file('SCANIA_2026-12-12.xlsx')]), /LEYO_SCANNED_FILE_UNCLEAR/);
-  assert.throws(() => selectScaniaWorkbook([file('Daf_2026-12-12.xlsx')]), /LEYO_SCANNED_FILE_UNCLEAR/);
+  assert.equal(selectLeyoWorkbook(candidates, 'Scania').entry, latest);
+  assert.throws(() => selectLeyoWorkbook([...candidates,file('SCANIA_2026-12-12.xlsx')], 'Scania'), /LEYO_SCANNED_FILE_UNCLEAR/);
+  assert.throws(() => selectLeyoWorkbook([file('Daf_2026-12-12.xlsx')], 'Scania'), /LEYO_SCANNED_FILE_UNCLEAR/);
+  const truck = file('Volvo Truck_2026-12-12.xlsx');
+  assert.equal(selectLeyoWorkbook([truck, file('Volvo_2026-12-13.xlsx')], 'Volvo Truck').entry, truck);
+  assert.throws(() => selectLeyoWorkbook([file('Mann_2026-12-13.xlsx')], 'MAN Truck'), /LEYO_SCANNED_FILE_UNCLEAR/);
   const url = leyoFolderUrl('https://www.dropbox.com/scl/fo/folder/hash?rlkey=key&dl=0');
   assert.equal(url.searchParams.get('dl'), '1');
   assert.throws(() => leyoFolderUrl('https://example.test/scl/fo/folder/hash?rlkey=key'), /LEYO_FOLDER_URL_REQUIRED/);

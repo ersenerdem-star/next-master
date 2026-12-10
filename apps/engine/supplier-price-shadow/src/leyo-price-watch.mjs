@@ -13,14 +13,22 @@ import { leyoScaniaTargets } from './leyo-scania-staging.mjs';
 import { prepareLeyoWorkbook } from './leyo-price-workbook.mjs';
 import { normalizeRomanyCode } from './romany-brand-code.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
+import { prepareRomanyImpact } from './romany-price-impact.mjs';
 
 const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
-const slug = 'scania';
+const supplier = leyoScaniaTargets.get('scania').supplier;
+const sources = new Map([
+  ['daf', { name: 'DAF', supplier, brand: '0f635d98-a96e-4145-a8c8-3dcd3b9a3665' }],
+  ['iveco', { name: 'Iveco', supplier, brand: '4fc24bfd-17f8-4eea-b945-a79e9e97f55b' }],
+  ['man-truck', { name: 'MAN Truck', supplier, brand: '6590f62e-6d38-43b3-8769-b2a0dcbde3c7' }],
+  ...leyoScaniaTargets,
+  ['volvo-truck', { name: 'Volvo Truck', supplier, brand: '8c29da00-4a94-49d5-9c82-42eb08a7c099' }],
+]);
 const maxArchive = 350_000_000;
 const maxWorkbook = 25_000_000;
 const pollInterval = 6 * 60 * 60_000;
-const sourcePattern = /^Scania_(\d{4}-\d{2}-\d{2})\.xlsx$/i;
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const shaPattern = /^[0-9a-f]{64}$/;
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
@@ -34,11 +42,11 @@ export function leyoFolderUrl(raw) {
   return url;
 }
 
-export function selectScaniaWorkbook(entries) {
+export function selectLeyoWorkbook(entries, brand) {
   const found = entries.flatMap(entry => {
-    const match = sourcePattern.exec(entry.path);
-    if (!match) return [];
-    const date = match[1];
+    const match = /^([^/\\]+)_(\d{4}-\d{2}-\d{2})\.xlsx$/i.exec(entry.path);
+    if (!match || match[1].toUpperCase() !== brand.toUpperCase()) return [];
+    const [, , date] = match;
     if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return [];
     return [{ entry, date }];
   }).sort((a, b) => b.date.localeCompare(a.date));
@@ -48,7 +56,7 @@ export function selectScaniaWorkbook(entries) {
 }
 
 function log(status, details = {}) {
-  console.log(JSON.stringify({ stage: 'leyo-scania-watch', status, ...details, published: false }));
+  console.log(JSON.stringify({ stage: 'leyo-price-watch', status, ...details, published: false }));
 }
 
 async function downloadFolder(url, output, signal) {
@@ -101,24 +109,27 @@ function stagingRequest(key, signal) {
   };
 }
 
-async function getBaseline(requestStage, signal) {
+async function getBaselineReader(slug, requestStage, signal) {
   const [credential] = await requestStage('/rest/v1/romany_production_baseline_config?singleton=eq.true&select=reader_secret,production_public_key');
   if (!shaPattern.test(credential?.reader_secret ?? '') || !/^(?:eyJ|sb_publishable_)/.test(credential?.production_public_key ?? '')) {
     throw Error('LEYO_BASELINE_CONFIG');
   }
   async function source(body = {}) {
-    const result = await fetch(production + '/rest/v1/rpc/read_leyo_scania_comparison_snapshot', {
+    const result = await fetch(production + '/rest/v1/rpc/read_leyo_comparison_snapshot', {
       method: 'POST', headers: { apikey: credential.production_public_key, 'x-romany-baseline-key': credential.reader_secret,
-        'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'error',
+        'content-type': 'application/json' }, body: JSON.stringify({ input_source: slug, ...body }), redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
     if (!result.ok) throw Error(`LEYO_BASELINE_READ_${result.status}`);
     return result.json();
   }
-  const manifest = await source();
+  return source;
+}
+
+async function getBaseline(slug, source, manifest) {
   if (!/^p-[0-9a-f-]{36}$/.test(manifest.version ?? '') || manifest.kind !== 'published' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(manifest.date) || !Number.isSafeInteger(manifest.rowCount) ||
-      manifest.rowCount <= 0 || manifest.rowCount > 150_000) throw Error('LEYO_BASELINE_MANIFEST');
+      !datePattern.test(manifest.date) || !Number.isSafeInteger(manifest.rowCount) ||
+      manifest.rowCount <= 0 || manifest.rowCount > 500_000) throw Error('LEYO_BASELINE_MANIFEST');
   const lines = [];
   let after = '';
   while (lines.length < manifest.rowCount) {
@@ -159,59 +170,107 @@ async function collect(env, url, root, signal) {
     const archivePath = join(scratch, 'folder.zip');
     await downloadFolder(url, archivePath, signal);
     const archive = await unzipper.Open.file(archivePath);
-    const { entry, date } = selectScaniaWorkbook(archive.files);
-    const bytes = await entry.buffer();
-    if (bytes.length !== entry.uncompressedSize) throw Error('LEYO_FILE_INCOMPLETE');
-    const sourceSha = createHash('sha256').update(bytes).digest('hex');
-    const brandRoot = join(root, slug);
-    const latestPath = join(brandRoot, 'latest.json');
-    const latest = await readJson(latestPath);
-    if (latest?.sourceDate > date) return log('older_source_ignored', { sourceDate: date });
-    const snapshot = join(brandRoot, sourceSha);
-    if (await readJson(join(snapshot, 'staging-review.json'))) return log('unchanged', { sourceDate: date });
-
-    await mkdir(brandRoot, { recursive: true, mode: 0o700 });
-    async function rememberLatest() {
-      await writeFile(latestPath + '.pending', JSON.stringify({ sha256: sourceSha, sourceDate: date }), { mode: 0o600 });
-      await rename(latestPath + '.pending', latestPath);
-    }
-    let receipt = await readJson(join(snapshot, 'receipt.json'));
-    if (!receipt) {
-      const incoming = await mkdtemp(join(brandRoot, '.incoming-'));
+    for (const [slug, target] of sources) {
+      signal.throwIfAborted();
       try {
-        const xlsx = join(incoming, 'source.xlsx');
-        await writeFile(xlsx, bytes, { mode: 0o600 });
-        receipt = await prepareLeyoWorkbook(xlsx, { brand: 'Scania', sourceDate: date, outputDirectory: join(incoming, 'review') });
-        if (!receipt.candidateRows) throw Error('LEYO_NO_VALID_ROWS');
-        await writeFile(join(incoming, 'receipt.json'), JSON.stringify({ sha256: sourceSha, ...receipt }), { mode: 0o600 });
-        await rename(incoming, snapshot);
-      } finally {
-        await rm(incoming, { recursive: true, force: true });
+        await prepareSource({ slug, target, archive, env, root, signal });
+      } catch (error) {
+        log('needs_attention', { brand: target.name, error: errorCode(error) });
       }
     }
-    const checksum = createHash('sha256').update(await readFile(join(snapshot, 'review', 'candidate.csv'))).digest('hex');
-    const requestStage = stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal);
-    const existing = await requestStage('/rest/v1/rpc/find_leyo_scania_staging_receipt', {
-      input_idempotency_key: `leyo-source:${slug}:${sourceSha}:${checksum}`,
-    });
-    if (existing?.releaseId) {
-      await rememberLatest();
-      await writeFile(join(snapshot, 'staging-review.json'),
-        JSON.stringify({ status: 'already_reviewed', releaseId: existing.releaseId }), { mode: 0o600 });
-      return log('unchanged', { sourceDate: date, releaseId: existing.releaseId });
-    }
-
-    const suppliedBaseline = await getBaseline(requestStage, signal);
-    await rememberLatest();
-    const review = romanyStagingReview({
-      ...env, ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1', ROMANY_CONFIRMED_FULL_LIST_SHA256: '',
-    }, fetch, { reviewTargets: leyoScaniaTargets, verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline });
-    await review(root, signal);
-    const queued = await readJson(join(snapshot, 'staging-review.json'));
-    if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
-    log('staged', { sourceDate: date, releaseId: queued.releaseId, candidateRows: receipt.candidateRows });
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+function errorCode(error) {
+  return /^[A-Z0-9_]+$/.test(error.message) && /^(?:LEYO|ROMANY)_/.test(error.message)
+    ? error.message : 'LEYO_SOURCE_CHECK_FAILED';
+}
+
+async function prepareSource({ slug, target, archive, env, root, signal }) {
+  const { entry, date } = selectLeyoWorkbook(archive.files, target.name);
+  const bytes = await entry.buffer();
+  if (bytes.length !== entry.uncompressedSize) throw Error('LEYO_FILE_INCOMPLETE');
+  const sourceSha = createHash('sha256').update(bytes).digest('hex');
+  const brandRoot = join(root, slug);
+  const latestPath = join(brandRoot, 'latest.json');
+  const latest = await readJson(latestPath);
+  if (latest?.sourceDate > date) return log('older_source_ignored', { brand: target.name, sourceDate: date });
+  const snapshot = join(brandRoot, sourceSha);
+  if (await readJson(join(snapshot, 'staging-review.json'))) return log('unchanged', { brand: target.name, sourceDate: date });
+  await mkdir(brandRoot, { recursive: true, mode: 0o700 });
+  async function rememberLatest() {
+    await writeFile(latestPath + '.pending', JSON.stringify({ sha256: sourceSha, sourceDate: date }), { mode: 0o600 });
+    await rename(latestPath + '.pending', latestPath);
+  }
+  let receipt = await readJson(join(snapshot, 'receipt.json'));
+  if (!receipt) {
+    const incoming = await mkdtemp(join(brandRoot, '.incoming-'));
+    try {
+      const xlsx = join(incoming, 'source.xlsx');
+      await writeFile(xlsx, bytes, { mode: 0o600 });
+      receipt = await prepareLeyoWorkbook(xlsx, { brand: target.name, sourceDate: date, outputDirectory: join(incoming, 'review') });
+      if (!receipt.candidateRows) throw Error('LEYO_NO_VALID_ROWS');
+      await writeFile(join(incoming, 'receipt.json'), JSON.stringify({ sha256: sourceSha, ...receipt }), { mode: 0o600 });
+      await rename(incoming, snapshot);
+    } finally {
+      await rm(incoming, { recursive: true, force: true });
+    }
+  }
+  const checksum = createHash('sha256').update(await readFile(join(snapshot, 'review', 'candidate.csv'))).digest('hex');
+  const requestStage = stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal);
+  const existing = await requestStage('/rest/v1/rpc/find_leyo_staging_receipt', {
+    input_source: slug, input_idempotency_key: `leyo-source:${slug}:${sourceSha}:${checksum}`,
+  });
+  if (existing?.releaseId) {
+    await rememberLatest();
+    await writeFile(join(snapshot, 'staging-review.json'),
+      JSON.stringify({ status: 'already_reviewed', releaseId: existing.releaseId }), { mode: 0o600 });
+    return log('unchanged', { brand: target.name, sourceDate: date, releaseId: existing.releaseId });
+  }
+  const productionReader = await getBaselineReader(slug, requestStage, signal);
+  const manifest = await productionReader();
+  if (datePattern.test(manifest.sourceDate) && date < manifest.sourceDate) {
+    return log('older_than_production', { brand: target.name, sourceDate: date });
+  }
+  if (date === manifest.sourceDate && checksum === manifest.sourceSha256 && receipt.candidateRows === manifest.rowCount) {
+    await rememberLatest();
+    await rememberPublished(snapshot, manifest);
+    return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
+  }
+  const suppliedBaseline = await getBaseline(slug, productionReader, manifest);
+  if (date === manifest.sourceDate && receipt.candidateRows === manifest.rowCount && !receipt.requiresReview &&
+      await matchesPublishedPrices(slug, snapshot, receipt, suppliedBaseline, signal)) {
+    await rememberLatest();
+    await rememberPublished(snapshot, manifest);
+    return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
+  }
+  await rememberLatest();
+  const review = romanyStagingReview({
+    ...env, ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1', ROMANY_CONFIRMED_FULL_LIST_SHA256: '',
+  }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline });
+  await review(root, signal);
+  const queued = await readJson(join(snapshot, 'staging-review.json'));
+  if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
+  log('staged', { brand: target.name, sourceDate: date, releaseId: queued.releaseId, candidateRows: receipt.candidateRows });
+}
+
+async function rememberPublished(snapshot, manifest) {
+  await writeFile(join(snapshot, 'staging-review.json'),
+    JSON.stringify({ status: 'already_current_in_production', baselineVersion: manifest.version }), { mode: 0o600 });
+}
+
+async function matchesPublishedPrices(slug, snapshot, receipt, baseline, signal) {
+  const dir = await mkdtemp(join(tmpdir(), 'leyo-current-check-'));
+  try {
+    const { summary } = await prepareRomanyImpact({
+      slug, baseline: baseline.body.stream(), candidate: join(snapshot, 'review', 'candidate.csv'), receipt,
+      directory: dir, signal, expectedBaseline: baseline.manifest.rowCount, baselineKind: 'published',
+    });
+    return summary.added_count + summary.removed_count + summary.increased_count + summary.decreased_count === 0;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -220,9 +279,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (env.SUPABASE_URL !== staging || !env.SUPABASE_SERVICE_ROLE_KEY || !env.LEYO_SOURCE_DIRECTORY ||
       env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('LEYO_STAGING_TARGET_REQUIRED');
   if (process.argv.includes('--check-baseline')) {
-    const signal = AbortSignal.timeout(120_000);
-    const { manifest, manualCodes } = await getBaseline(stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal), signal);
-    log('production_comparison_ready', { rows: manifest.rowCount, manualCodes: manualCodes.size });
+    const requested = process.argv[process.argv.indexOf('--check-baseline') + 1];
+    if (requested && !sources.has(requested)) throw Error('LEYO_UNKNOWN_BRAND');
+    const signal = AbortSignal.timeout(10 * 60_000);
+    const requestStage = stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal);
+    for (const [slug, target] of sources) {
+      if (requested && slug !== requested) continue;
+      const readProduction = await getBaselineReader(slug, requestStage, signal);
+      const { manifest, manualCodes } = await getBaseline(slug, readProduction, await readProduction());
+      log('production_comparison_ready', { brand: target.name, rows: manifest.rowCount, manualCodes: manualCodes.size });
+    }
     process.exit(0);
   }
   const url = leyoFolderUrl(env.LEYO_DROPBOX_URL);
@@ -233,7 +299,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     try {
       await collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), AbortSignal.any([controller.signal, AbortSignal.timeout(20 * 60_000)]));
     } catch (error) {
-      if (!controller.signal.aborted) log('needs_attention', { error: /^LEYO_[A-Z0-9_]+$/.test(error.message) ? error.message : 'LEYO_SOURCE_CHECK_FAILED' });
+      if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) });
     }
     if (process.argv.includes('--once') || controller.signal.aborted) break;
     await delay(pollInterval, undefined, { signal: controller.signal }).catch(error => {
