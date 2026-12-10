@@ -23,7 +23,9 @@ create table catalog_product_relations(id uuid primary key default gen_random_uu
 insert into organizations values('${org}');insert into profiles values('${actor}','${org}','superadmin',true);insert into brands values('${brand}','${org}','Sachs');
 insert into catalog_external_sources(organization_id,source_key,is_active,license_posture,credential_boundary,rate_limit_posture,metadata) values('${org}','zf_group_official_v2',true,'internal_review_required','none','bounded','{"allowed_brands":["Sachs"],"automated_read_only_approved":true,"internal_observation_allowed":true,"internal_catalog_correction_allowed":true,"approval_actor":"user","publication_approval_reference":"request"}');
 insert into catalog_products(organization_id,brand_id,product_code,description,weight_kg,ean) values('${org}','${brand}','318189','Wrong description',4.366,'4013872954728'),('${org}','${brand}','350038','User corrected',4.33,'4059923045922');`);
-await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220300_catalog_relation_digest_schema.sql',import.meta.url),'utf8'));await db.exec(migration);await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220052_zf_review_projection_bounds.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019221432_zf_corrupt_weight_baseline.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027162701_zf_lifecycle_only_review.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027165000_zf_lifecycle_automatic_packages.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019222722_zf_reviewed_metadata_quarantine.sql',import.meta.url),'utf8'));await db.exec("set request.jwt.claim.role='service_role'");return db;}
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220300_catalog_relation_digest_schema.sql',import.meta.url),'utf8'));await db.exec(migration);await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220052_zf_review_projection_bounds.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019221432_zf_corrupt_weight_baseline.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027162701_zf_lifecycle_only_review.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027165000_zf_lifecycle_automatic_packages.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019222722_zf_reviewed_metadata_quarantine.sql',import.meta.url),'utf8'));
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261210133129_zf_lifecycle_brand_keyset_selection.sql',import.meta.url),'utf8'));
+await db.exec("set request.jwt.claim.role='service_role'");return db;}
 async function rpc(db,name,args){const placeholders=args.map((_,i)=>'$'+(i+1)).join(',');return (await db.query(`select ${name}(${placeholders}) r`,args)).rows[0].r;}
 async function start(db,codes=['318189']){const key=crypto.randomUUID();const job=await rpc(db,'start_catalog_zf_job',[org,actor,codes,'Sachs',key]);return {job,key};}
 async function receipt(db,code='318189',options={}){
@@ -90,6 +92,29 @@ test('next lifecycle package skips codes already queued for that brand',async()=
  await db.exec("set request.jwt.claim.role='anon'");
  await assert.rejects(rpc(db,'next_catalog_zf_lifecycle_codes',[org,'Sachs',100]),/Service role/);
  }finally{await db.close();}});
+test('ordered ZF package keeps only the requested tenant and brand and retains the existing history scope',async()=>{
+ const db=await setup();
+ try{
+  const otherOrg=crypto.randomUUID(),otherSachs=crypto.randomUUID(),boge=crypto.randomUUID();
+  await db.query('insert into organizations values($1)',[otherOrg]);
+  await db.query("insert into brands values($1,$2,'Sachs'),($3,$4,'Boge')",[otherSachs,otherOrg,boge,org]);
+  await db.query(`insert into catalog_products(organization_id,brand_id,product_code)
+    values($1,$2,'112 129'),($1,$2,'!invalid'),($1,$3,'100001'),($4,$5,'100002')`,
+    [org,brand,boge,otherOrg,otherSachs]);
+  for(const [historyOrg,historyBrand,code] of [[org,'Boge','350038'],[otherOrg,'Sachs','318189']]){
+   const row=await db.query(`insert into catalog_zf_jobs(organization_id,created_by,idempotency_key,manifest,total_items)
+     values($1,$2,gen_random_uuid(),jsonb_build_object('scope','lifecycle','brand',$3::text),1) returning id`,
+     [historyOrg,actor,historyBrand]);
+   await db.query('insert into catalog_zf_job_items(job_id,organization_id,item_index,product_code) values($1,$2,0,$3)',
+     [row.rows[0].id,historyOrg,code]);
+  }
+  await start(db,['112 129']);
+  assert.deepEqual(await rpc(db,'next_catalog_zf_lifecycle_codes',[org,'Sachs',2]),['112 129','318189']);
+  assert.deepEqual(await rpc(db,'next_catalog_zf_lifecycle_codes',[org,'Sachs',100]),['112 129','318189','350038']);
+  await assert.rejects(rpc(db,'next_catalog_zf_lifecycle_codes',[org,'Sachs',101]),/Invalid ZF lifecycle package/);
+  await assert.rejects(rpc(db,'next_catalog_zf_lifecycle_codes',[otherOrg,'Sachs',100]),/ZF source unavailable/);
+ }finally{await db.close();}
+});
 test('lifecycle scheduler creates only the next reviewed package and stops when exhausted',async()=>{const db=await setup();try{
  const first=(await start(db,['318189'])).job;
  await db.query("update catalog_zf_jobs set manifest=manifest||'{\"scope\":\"lifecycle\"}'::jsonb where id=$1",[first.id]);
