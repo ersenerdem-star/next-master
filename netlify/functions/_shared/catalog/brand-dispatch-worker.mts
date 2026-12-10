@@ -25,6 +25,7 @@ const admissions = [
  'admit_catalog_monroe_fitment_application',
  'admit_catalog_gkn_approved_snapshot',
  'admit_catalog_victor_reinz_spareto_review',
+ 'admit_catalog_victor_reinz_spareto_followup',
 ] as const;
 
 export async function continueCatalogBrand({

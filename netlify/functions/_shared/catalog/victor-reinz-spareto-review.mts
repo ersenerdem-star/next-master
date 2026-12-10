@@ -15,11 +15,18 @@ export function validateVictorReinzSparetoItem(code:unknown,sourceUrl:unknown){
 }
 
 export async function readVictorReinzSparetoObservation(
- input:{code:string;sourceUrl:string},
+ input:{code:string;sourceUrl:string;expectedEan?:string},
  fetchImpl:typeof fetch,
 ){
  const {code,sourceUrl}=validateVictorReinzSparetoItem(input.code,input.sourceUrl);
  const raw=await fetchSparetoSecondaryPage({brand:'Victor Reinz',code,sourceUrl},{fetchImpl});
+ const expectedEan=input.expectedEan?.trim();
+ if(expectedEan){
+  // Cross-source verification requires the product page to supply one unique GTIN.
+  // A match among several distinct GTINs does not establish that identity.
+  if(!raw.eanCandidates.length)throw Error('SPARETO_EAN_IDENTITY_UNVERIFIED');
+  if(raw.eanCandidates.length!==1||raw.eanCandidates[0]!==expectedEan)throw Error('SPARETO_EAN_IDENTITY_CONFLICT');
+ }
  return {
   brand:'Victor Reinz',code,sourceUrl,sourceKey:VICTOR_REINZ_SPARETO_SOURCE,
   sourceBrand:raw.sourceBrand,authority:'secondary',observedAt:raw.observedAt,fingerprint:raw.fingerprint,

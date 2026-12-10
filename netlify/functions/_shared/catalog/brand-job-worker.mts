@@ -46,6 +46,7 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
  const vagReview=def.family==='vag_spareto_review';
  const victorReinzReview=def.family==='victor_reinz_spareto_review';
  const exactSparetoReview=vagReview||victorReinzReview;
+ const victorFollowup=victorReinzReview&&job.manifest.wilmink_spareto_followup===true;
  const victorWilmink=victorReinzReview?await db.from('catalog_external_sources')
   .select('source_key,is_active,license_posture,robots_posture,rate_limit_posture,credential_boundary,metadata')
   .eq('organization_id',organizationId).eq('source_key',WILMINK_VICTOR_REINZ_SOURCE).maybeSingle():null;
@@ -67,6 +68,7 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
  try{
  if(job.manifest.source_key!==def.sourceKey)throw Error('BRAND_SOURCE_CONFIGURATION_CHANGED');
  if(source.error||brand.error||(!provider&&!exactSparetoReview))throw Error('OFFICIAL_ENGINE_NOT_CONFIGURED');assertBrandEngineSource(source.data,job.manifest.brand,{publish:job.mode==='publish',sourceKey:def.sourceKey});
+ if(victorFollowup&&(source.data.metadata?.victor_reinz_wilmink_bridge_approved!==true||source.data.metadata?.internal_observation_allowed!==true))throw Error('VICTOR_REINZ_SPARETO_FOLLOWUP_REVOKED');
  if(monroeCandidate&&job.mode!=='stage')throw Error('MONROE_DISCOVERY_REVIEW_ONLY');
  if(monroeFitment&&source.data.metadata?.monroe_background_fitment_only!==true)throw Error('MONROE_AUTOMATIC_FITMENT_REVOKED');
  if(monroeImageOnly&&source.data.metadata?.monroe_background_image_only!==true)throw Error('MONROE_AUTOMATIC_APPLICATION_REVOKED');
@@ -81,32 +83,61 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
    throw Error(vagReview?'VAG_SPARETO_REVIEW_ONLY':'VICTOR_REINZ_SPARETO_REVIEW_ONLY');
   if(!observation){
    try{
-    const read=vagReview?readVagSparetoObservation:readVictorReinzSparetoObservation;
-    // A manually linked second source can use the current sealed primary
-    // receipt. Weekly checks still read Spareto when that evidence expires.
-    const priorJobId=victorWilmink?.data?.metadata?.victor_reinz_recent_primary_job;
-    const expectedEan=victorWilmink?.data?.metadata?.victor_reinz_secondary_products?.[item.product_code]?.ean;
-    if(expectedEan&&typeof priorJobId==='string'&&
-       /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(priorJobId)){
-     const prior=await db.from('catalog_brand_review_items').select('state,observation')
-      .eq('organization_id',organizationId).eq('job_id',priorJobId).eq('product_code',item.product_code).maybeSingle();
-     if(!prior.error)observation=reuseRecentVictorReinzObservation({
-      receipt:prior.data,code:item.product_code,sourceUrl:input.sourceUrl,expectedEan,priorJobId,
-     });
-    }
-    if(!observation)observation=await read(input,budgetedCatalogFetch(db,'spareto'));
-    if(victorWilmink?.data){
-     const review=await readVictorReinzWilminkReview({
-      code:item.product_code,sparetoEan:observation.sourceFields.ean,
-      source:victorWilmink.data,fetchImpl:budgetedCatalogFetch(db,'wilmink'),
-     });
-     if(review)observation.wilminkReview=review;
+    if(victorFollowup){
+     if(!/^([0-9]{8}|[0-9]{12,14})$/.test(input.expectedEan||'')||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.wilminkJobId||'')||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.catalogProductId||''))throw Error('VICTOR_REINZ_SPARETO_ITEM_INVALID');
+     const candidate=await db.from('catalog_victor_reinz_spareto_followups').select('expected_ean,wilmink_job_id,catalog_product_id,identity_conflict')
+      .eq('organization_id',organizationId).eq('product_code',item.product_code).maybeSingle();
+     if(candidate.error)throw Error(candidate.error.message);
+     if(!candidate.data||candidate.data.identity_conflict||candidate.data.expected_ean!==input.expectedEan||
+        candidate.data.wilmink_job_id!==input.wilminkJobId||candidate.data.catalog_product_id!==input.catalogProductId)
+      throw Error('CATALOG_IDENTITY_CHANGED_SINCE_REVIEW');
+     const catalog=await db.from('catalog_products').select('id,product_code,image_url,'+CATALOG_FIELDS.join(','))
+      .eq('organization_id',organizationId).eq('brand_id',brand.data.id)
+      .eq('normalized_code',item.product_code.replace(/[^a-z0-9]/gi,'').toUpperCase());
+     if(catalog.error)throw Error(catalog.error.message);
+     const exact=(catalog.data||[]).filter((row:any)=>exactCatalogCode(row.product_code)===item.product_code);
+     const before=exact.length===1?exact[0]:null;
+     if(before?.id!==input.catalogProductId)throw Error('CATALOG_IDENTITY_CHANGED_SINCE_REVIEW');
+     if(before.ean?.trim()&&before.ean.trim()!==input.expectedEan)throw Error('SPARETO_EAN_IDENTITY_CONFLICT');
+     observation=await readVictorReinzSparetoObservation(input,budgetedCatalogFetch(db,'spareto'));
+     const isMissing=(field:string)=>before[field]==null||typeof before[field]==='string'&&!before[field].trim();
+     const missingEvidenceFields=CATALOG_FIELDS.filter(field=>isMissing(field)&&observation.sourceFields[field]!=null);
+     if(isMissing('image_url')&&observation.imageEvidence.candidates.length)missingEvidenceFields.push('image_url');
+     observation={...observation,before,missingEvidenceFields,wilminkFollowup:{jobId:input.wilminkJobId,ean:input.expectedEan}};
+    }else{
+     const read=vagReview?readVagSparetoObservation:readVictorReinzSparetoObservation;
+     // A manually linked second source can use the current sealed primary
+     // receipt. Weekly checks still read Spareto when that evidence expires.
+     const priorJobId=victorWilmink?.data?.metadata?.victor_reinz_recent_primary_job;
+     const expectedEan=victorWilmink?.data?.metadata?.victor_reinz_secondary_products?.[item.product_code]?.ean;
+     if(expectedEan&&typeof priorJobId==='string'&&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(priorJobId)){
+      const prior=await db.from('catalog_brand_review_items').select('state,observation')
+       .eq('organization_id',organizationId).eq('job_id',priorJobId).eq('product_code',item.product_code).maybeSingle();
+      if(!prior.error)observation=reuseRecentVictorReinzObservation({
+       receipt:prior.data,code:item.product_code,sourceUrl:input.sourceUrl,expectedEan,priorJobId,
+      });
+     }
+     if(!observation)observation=await read(input,budgetedCatalogFetch(db,'spareto'));
+     if(victorWilmink?.data){
+      const review=await readVictorReinzWilminkReview({
+       code:item.product_code,sparetoEan:observation.sourceFields.ean,
+       source:victorWilmink.data,fetchImpl:budgetedCatalogFetch(db,'wilmink'),
+      });
+      if(review)observation.wilminkReview=review;
+     }
     }
    }
    catch(error:any){
-    const reason=catalogRowFailure(error)||(/^SPARETO_(EXACT_IDENTITY_MISMATCH|PRODUCT_(IDENTITY|BOUNDARY)_MISSING|EAN_IDENTITY_CONFLICT|HTTP_404|RESPONSE_TOO_LARGE)$/.test(error.message)?error.message:null);
-    if(!reason)throw error;
-    observation={brand:job.manifest.brand,code:item.product_code,sourceUrl:input.sourceUrl,before:{},fields:{},replacements:[],unavailable:reason,canonicalWrite:false};
+    const reason=catalogRowFailure(error)||(/^SPARETO_(EXACT_IDENTITY_MISMATCH|PRODUCT_(IDENTITY|BOUNDARY)_MISSING|EAN_IDENTITY_(CONFLICT|UNVERIFIED)|HTTP_404|RESPONSE_TOO_LARGE)$/.test(error.message)?error.message:null);
+    const rowReason=reason||(victorFollowup&&error.message==='CATALOG_IDENTITY_CHANGED_SINCE_REVIEW'?error.message:null);
+    if(!rowReason)throw error;
+    observation={brand:job.manifest.brand,code:item.product_code,sourceUrl:input.sourceUrl,sourceKey:def.sourceKey,
+     before:{},fields:{},replacements:[],unavailable:rowReason,canonicalWrite:false,
+     ...(victorReinzReview?{lifecycle:catalogLifecycleReview({}, {unavailable:rowReason})}:{}),
+     ...(victorFollowup?{wilminkFollowup:{jobId:input.wilminkJobId,ean:input.expectedEan}}:{})};
    }
   }
   await save('reviewed',true);
