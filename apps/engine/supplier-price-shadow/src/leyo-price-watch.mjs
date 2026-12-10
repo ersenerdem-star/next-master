@@ -188,6 +188,11 @@ function errorCode(error) {
     ? error.message : 'LEYO_SOURCE_CHECK_FAILED';
 }
 
+export function hasPublishedContent(receipt, checksum, manifest) {
+  return !receipt.requiresReview && shaPattern.test(checksum) &&
+    checksum === manifest.sourceSha256 && receipt.candidateRows === manifest.rowCount;
+}
+
 async function prepareSource({ slug, target, archive, env, root, signal }) {
   const { entry, date } = selectLeyoWorkbook(archive.files, target.name);
   const bytes = await entry.buffer();
@@ -234,13 +239,13 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
   if (datePattern.test(manifest.sourceDate) && date < manifest.sourceDate) {
     return log('older_than_production', { brand: target.name, sourceDate: date });
   }
-  if (date === manifest.sourceDate && checksum === manifest.sourceSha256 && receipt.candidateRows === manifest.rowCount) {
+  if (hasPublishedContent(receipt, checksum, manifest)) {
     await rememberLatest();
     await rememberPublished(snapshot, manifest);
     return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
   }
   const suppliedBaseline = await getBaseline(slug, productionReader, manifest);
-  if (date === manifest.sourceDate && receipt.candidateRows === manifest.rowCount && !receipt.requiresReview &&
+  if (receipt.candidateRows === manifest.rowCount && !receipt.requiresReview &&
       await matchesPublishedPrices(slug, snapshot, receipt, suppliedBaseline, signal)) {
     await rememberLatest();
     await rememberPublished(snapshot, manifest);

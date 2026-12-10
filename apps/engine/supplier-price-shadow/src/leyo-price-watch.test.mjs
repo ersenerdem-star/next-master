@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
-import { leyoFolderUrl, selectLeyoWorkbook } from './leyo-price-watch.mjs';
+import { hasPublishedContent, leyoFolderUrl, selectLeyoWorkbook } from './leyo-price-watch.mjs';
 import { prepareRomanyImpact } from './romany-price-impact.mjs';
 
 test('recognizes only the newest unambiguous Scania workbook at the folder root', () => {
@@ -23,6 +23,15 @@ test('recognizes only the newest unambiguous Scania workbook at the folder root'
   const url = leyoFolderUrl('https://www.dropbox.com/scl/fo/folder/hash?rlkey=key&dl=0');
   assert.equal(url.searchParams.get('dl'), '1');
   assert.throws(() => leyoFolderUrl('https://example.test/scl/fo/folder/hash?rlkey=key'), /LEYO_FOLDER_URL_REQUIRED/);
+});
+
+test('a newer workbook with identical published prices does not require a second upload', () => {
+  const checksum = 'a'.repeat(64);
+  const manifest = { sourceDate: '2026-12-08', sourceSha256: checksum, rowCount: 18443 };
+  const receipt = { sourceDate: '2026-12-10', candidateRows: 18443, requiresReview: false };
+  assert.ok(hasPublishedContent(receipt, checksum, manifest));
+  assert.equal(hasPublishedContent(receipt, 'b'.repeat(64), manifest), false);
+  assert.equal(hasPublishedContent({ ...receipt, requiresReview: true }, checksum, manifest), false);
 });
 
 test('includes only affected manual codes in a published snapshot comparison', async t => {
