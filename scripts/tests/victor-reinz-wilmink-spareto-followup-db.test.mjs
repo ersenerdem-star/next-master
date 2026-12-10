@@ -55,6 +55,7 @@ test('Wilmink pages enter a deduplicated Spareto stage batch only after a unique
   await db.exec(migration('victor_reinz_spareto_exact_review_pilot'));
   await db.exec(migration('victor_reinz_spareto_sitemap_index'));
   await db.exec(migration('victor_reinz_wilmink_spareto_followup'));
+  await db.exec(migration('victor_reinz_spareto_sitemap_readonly_source_policy'));
   const admit=async()=>(await db.query('select public.admit_catalog_victor_reinz_spareto_followup() id')).rows[0].id;
   await assert.rejects(admit(),/SERVICE_REQUIRED/);
   await db.exec(`insert into public.catalog_victor_reinz_spareto_schedule(organization_id,created_by,enabled,evidence_sha256,evidence_reference) values('${org}','${actor}',true,repeat('a',64),'seed.csv');
@@ -72,10 +73,25 @@ test('Wilmink pages enter a deduplicated Spareto stage batch only after a unique
   await db.exec(`reset role; update public.catalog_external_sources set metadata=metadata||'{"victor_reinz_wilmink_bridge_approved":true}' where source_key='${spareto}'; set role service_role`);
   assert.equal(await admit(),null);
   assert.equal((await db.query('select count(*)::int n from public.catalog_victor_reinz_spareto_followups')).rows[0].n,2);
-  await db.query('insert into public.catalog_victor_reinz_spareto_sitemap_shards(organization_id,sitemap_url,listed_cycle_id,listed_order) values($1,$2,gen_random_uuid(),1)',[org,indexShard]);
-  for(const [productCode,url] of [[code,itemUrl],[disputedCode,`https://spareto.com/products/reinz-gasket-oil-sump/${disputedCode}`],[disputedCode,`https://spareto.com/products/reinz-gasket/${disputedCode}`]]){
-   await db.query('insert into public.catalog_victor_reinz_spareto_sitemap_links values($1,$2,$3,$4,now())',[org,productCode,url,indexShard]);
-  }
+  const claim=async()=>(await db.query('select public.claim_catalog_victor_reinz_spareto_sitemap() job')).rows[0].job;
+  const checkpoint=async(job,shards,links,error=null,retryAt=null)=>(await db.query(
+   'select public.checkpoint_catalog_victor_reinz_spareto_sitemap($1,$2,$3,$4,$5,$6,$7) saved',
+   [org,job.token,job.url,shards==null?null:JSON.stringify(shards),links==null?null:JSON.stringify(links),error,retryAt],
+  )).rows[0].saved;
+  const due=()=>db.exec("update public.catalog_victor_reinz_spareto_sitemap_state set next_at=now()");
+  assert.equal((await db.query("select has_table_privilege(current_user,'public.catalog_external_sources','UPDATE') permitted")).rows[0].permitted,false);
+  assert.equal(await checkpoint(await claim(),null,null,'CATALOG_SOURCE_BUDGET_WAIT','2026-12-11T01:00:00Z'),true);
+  assert.equal(await claim(),null);
+  await due();
+  assert.equal(await checkpoint(await claim(),[indexShard],null),true);
+  await due();
+  const shard=await claim();
+  assert.equal(shard.url,indexShard);
+  assert.equal(await checkpoint(shard,null,[
+   {code,sourceUrl:itemUrl},
+   {code:disputedCode,sourceUrl:`https://spareto.com/products/reinz-gasket-oil-sump/${disputedCode}`},
+   {code:disputedCode,sourceUrl:`https://spareto.com/products/reinz-gasket/${disputedCode}`},
+  ]),true);
   const job=await admit();
   assert(job);
   const created=(await db.query('select mode,manifest,total_items from public.catalog_brand_jobs where id=$1',[job])).rows[0];
