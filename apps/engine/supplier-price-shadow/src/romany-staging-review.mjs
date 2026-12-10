@@ -35,7 +35,7 @@ async function hashFile(path) {
   return digest.digest('hex');
 }
 
-export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false, suppliedBaseline, sourceName = 'Romany' } = {}) {
+export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false, suppliedBaseline, firstList = false, sourceName = 'Romany' } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1') return null;
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
@@ -116,6 +116,8 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     const dir = await mkdtemp(join(tmpdir(), 'romany-identity-check-'));
     try {
       const { summary } = await calculateImpact({ slug, path, receipt, manifest, dir, signal });
+      if (firstList && sourceName === 'Leyo' && manifest.kind === 'first' && manifest.rowCount === 0 &&
+          summary.added_count === receipt.candidateRows) return;
       const matched = manifest.rowCount - summary.removed_count;
       if (matched < Math.ceil(manifest.rowCount / 2) || matched < Math.ceil(receipt.candidateRows / 2)) {
         console.log(JSON.stringify({ stage: 'romany-identity', brand: slug, matched, baselineRows: manifest.rowCount,

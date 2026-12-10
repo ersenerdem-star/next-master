@@ -27,7 +27,7 @@ test('recognizes only the newest unambiguous Scania workbook at the folder root'
 
 test('a newer workbook with identical published prices does not require a second upload', () => {
   const checksum = 'a'.repeat(64);
-  const manifest = { sourceDate: '2026-12-08', sourceSha256: checksum, rowCount: 18443 };
+  const manifest = { kind: 'published', sourceDate: '2026-12-08', sourceSha256: checksum, rowCount: 18443 };
   const receipt = { sourceDate: '2026-12-10', candidateRows: 18443, requiresReview: false };
   assert.ok(hasPublishedContent(receipt, checksum, manifest));
   assert.equal(hasPublishedContent(receipt, 'b'.repeat(64), manifest), false);
@@ -48,4 +48,20 @@ test('includes only affected manual codes in a published snapshot comparison', a
   assert.equal(impact.summary.uncertain_manual_count, 2);
   assert.ok(impact.summary.manual_review_required);
   assert.equal(impact.summary.removed_count, 1);
+});
+
+test('a first list reports new products and marks overlapping manual prices', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'leyo-first-impact-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const candidate = join(dir, 'candidate.csv');
+  await writeFile(candidate, 'Product_Code,Buy_Price_EUR\nA,2.00\nB,1.00\n');
+  const { summary } = await prepareRomanyImpact({
+    slug: 'mercedes-benz', expectedBaseline: 0, baselineKind: 'first',
+    baseline: new Blob([gzipSync('')]).stream(), candidate, receipt: { candidateRows: 2 },
+    directory: dir, signal: new AbortController().signal, manualCodes: new Set(['A']),
+  });
+  assert.equal(summary.added_count, 2);
+  assert.equal(summary.removed_count, 0);
+  assert.equal(summary.uncertain_manual_count, 1);
+  assert.equal(summary.manual_review_required, true);
 });

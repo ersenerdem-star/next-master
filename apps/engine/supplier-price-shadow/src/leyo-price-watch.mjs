@@ -19,9 +19,13 @@ const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
 const supplier = leyoScaniaTargets.get('scania').supplier;
 const sources = new Map([
+  ['bmw', { name: 'BMW', supplier, brand: 'f4545541-f718-4c97-b894-25ee59633cfa', allowFirstList: true }],
+  ['ford', { name: 'Ford', supplier, brand: 'b805aef2-0b00-45ab-b89b-419a0b1cb8ca', allowFirstList: true }],
+  ['isuzu', { name: 'Isuzu', supplier, brand: '6e661df7-6038-4f96-b96a-187df55e4761', allowFirstList: true }],
   ['daf', { name: 'DAF', supplier, brand: '0f635d98-a96e-4145-a8c8-3dcd3b9a3665' }],
   ['iveco', { name: 'Iveco', supplier, brand: '4fc24bfd-17f8-4eea-b945-a79e9e97f55b' }],
   ['man-truck', { name: 'MAN Truck', supplier, brand: '6590f62e-6d38-43b3-8769-b2a0dcbde3c7' }],
+  ['mercedes-benz', { name: 'Mercedes-Benz', supplier, brand: 'b0261209-0000-4000-8000-000000000005', allowFirstList: true }],
   ...leyoScaniaTargets,
   ['volvo-truck', { name: 'Volvo Truck', supplier, brand: '8c29da00-4a94-49d5-9c82-42eb08a7c099' }],
 ]);
@@ -127,9 +131,11 @@ async function getBaselineReader(slug, requestStage, signal) {
 }
 
 async function getBaseline(slug, source, manifest) {
-  if (!/^p-[0-9a-f-]{36}$/.test(manifest.version ?? '') || manifest.kind !== 'published' ||
-      !datePattern.test(manifest.date) || !Number.isSafeInteger(manifest.rowCount) ||
-      manifest.rowCount <= 0 || manifest.rowCount > 500_000) throw Error('LEYO_BASELINE_MANIFEST');
+  const firstList = sources.get(slug)?.allowFirstList &&
+    manifest.version === 'first-' + slug && manifest.kind === 'first' && manifest.rowCount === 0;
+  const published = /^p-[0-9a-f-]{36}$/.test(manifest.version ?? '') && manifest.kind === 'published' &&
+    Number.isSafeInteger(manifest.rowCount) && manifest.rowCount > 0 && manifest.rowCount <= 2_000_000;
+  if ((!firstList && !published) || !datePattern.test(manifest.date)) throw Error('LEYO_BASELINE_MANIFEST');
   const lines = [];
   let after = '';
   while (lines.length < manifest.rowCount) {
@@ -189,7 +195,7 @@ function errorCode(error) {
 }
 
 export function hasPublishedContent(receipt, checksum, manifest) {
-  return !receipt.requiresReview && shaPattern.test(checksum) &&
+  return manifest.kind === 'published' && !receipt.requiresReview && shaPattern.test(checksum) &&
     checksum === manifest.sourceSha256 && receipt.candidateRows === manifest.rowCount;
 }
 
@@ -254,7 +260,7 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
   await rememberLatest();
   const review = romanyStagingReview({
     ...env, ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1', ROMANY_CONFIRMED_FULL_LIST_SHA256: '',
-  }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline });
+  }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline, firstList: manifest.kind === 'first' });
   await review(root, signal);
   const queued = await readJson(join(snapshot, 'staging-review.json'));
   if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
