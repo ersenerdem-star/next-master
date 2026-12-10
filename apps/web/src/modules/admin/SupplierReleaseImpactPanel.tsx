@@ -18,6 +18,11 @@ export function SupplierReleaseImpactPanel({impact, tr, canApprove, onChanged}: 
   const labels = tr
     ? {added: 'Eklenen', removed: 'Adayda bulunmayan', increased: 'Fiyatı artan', decreased: 'Fiyatı düşen'}
     : {added: 'Added', removed: 'Missing from candidate', increased: 'Price increases', decreased: 'Price decreases'};
+  const baselineDescription = {
+    first: tr ? 'Bu tedarikçi ve marka için yayında bir liste bulunmadığı için aday ilk liste olarak inceleniyor.' : 'This is the first list under review for this supplier and brand.',
+    legacy: tr ? 'Karşılaştırma üretimdeki eski Romany fiyat kayıtlarına göre hazırlandı.' : 'Compared with the existing legacy Romany prices in production.',
+    published: tr ? 'Karşılaştırma bu tedarikçi ve markanın yayındaki listesine göre hazırlandı.' : 'Compared with the live list for this supplier and brand.',
+  }[impact.baseline_kind];
   const counts = {added: impact.added_count, removed: impact.removed_count, increased: impact.increased_count, decreased: impact.decreased_count};
   async function download(kind: 'differences' | 'manual-review') {
     setDownloadFailed(false);
@@ -39,9 +44,7 @@ export function SupplierReleaseImpactPanel({impact, tr, canApprove, onChanged}: 
 
   return <section className="list-stack" aria-label={heading}>
     <h3>{heading}</h3>
-    <p>{impact.baseline_kind === 'legacy'
-      ? (tr ? 'Karşılaştırma üretimdeki eski Romany fiyat kayıtlarına göre hazırlandı.' : 'Compared with the existing legacy Romany prices in production.')
-      : (tr ? 'Karşılaştırma üretimdeki onaylı Romany listesine göre hazırlandı.' : 'Compared with the approved Romany list in production.')}
+    <p>{baselineDescription}
       {' '}{new Date(impact.compared_on).toLocaleDateString(locale, {dateStyle: 'medium', timeZone: 'UTC'})}
     </p>
     <div className="toolbar toolbar--wrap">
@@ -50,10 +53,12 @@ export function SupplierReleaseImpactPanel({impact, tr, canApprove, onChanged}: 
       <span>{tr ? 'Boş veya sıfır fiyat' : 'Blank or zero prices'} <strong>{impact.excluded_count.toLocaleString(locale)}</strong></span>
     </div>
     <h3>{tr ? 'Manuel fiyat incelemesi' : 'Manual price review'}</h3>
-    {impact.uncertain_manual_count > 0 ? <p role="status">{tr
-      ? `${impact.uncertain_manual_count.toLocaleString(locale)} eski Romany kaydının fiyatı değişiyor veya parça aday dosyada bulunmuyor. Eski kayıtlarda fiyatın elle girilip girilmediği kayıtlı değil.`
-      : `${impact.uncertain_manual_count.toLocaleString(locale)} existing Romany prices changed or their parts are absent from the candidate. The old records do not identify manual entries.`}</p>
-      : <p>{tr ? 'Bu tedarikçi ve marka kapsamında etkin eski fiyat kaydı bulunmadı.' : 'No active legacy price records were found for this supplier and brand.'}</p>}
+    {impact.uncertain_manual_count > 0
+      ? <p role="status">{impact.uncertain_manual_count.toLocaleString(locale)}{' '}
+        {impact.baseline_kind === 'legacy'
+          ? (tr ? 'eski Romany kaydı inceleme gerektiriyor. Bu fiyatların elle girilip girilmediği kayıtlı değil.' : 'legacy Romany entries require review. Their manual entry status is unknown.')
+          : (tr ? 'manuel fiyat kaydı aday dosyadaki değişikliklerle örtüşüyor.' : 'manual price entries overlap with changes in the candidate.')}</p>
+      : <p>{tr ? 'İnceleme gerektiren manuel fiyat kaydı bulunmadı.' : 'No manual price entries require review.'}</p>}
     {impact.approved_at || approvedNow ? <p role="status">{tr ? 'Fiyat incelemesi onaylandı. Fiyat yayını için ayrıca onay gerekir.' : 'Price review approved. Publication requires separate approval.'}</p> : null}
     {impact.scope_review_required ? <p role="status">{tr ? 'Tam liste kapsamı doğrulanana kadar aday dosyadaki eksik parçalar mevcut listeden çıkarılmaz ve yayın bekler.' : 'Publication stays on hold until full-list scope is verified. Parts absent from the candidate are retained.'}</p> : null}
     {canApprove && impact.manual_review_required && !approvedNow ? <Button variant="secondary" disabled={approving} onClick={() => void approve()}>

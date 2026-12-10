@@ -4,7 +4,7 @@ const bucket = 'supplier-release-review';
 export type SupplierReleaseImpact = {
   release_id: string;
   compared_on: string;
-  baseline_kind: 'published' | 'legacy';
+  baseline_kind: 'published' | 'legacy' | 'first';
   added_count: number;
   removed_count: number;
   increased_count: number;
