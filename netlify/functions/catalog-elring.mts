@@ -26,7 +26,8 @@ export default async(req:Request)=>{
     const items=jobId?await db.from('catalog_elring_job_items').select('product_code,state,error_message,run_id:checkpoint->>run_id,lifecycle:checkpoint->lifecycle,source_checks:observation->lifecycle->checks,field_status:observation->field_status,limitations:observation->limitations'+(withValues?',source_values:observation->fields':''))
       .eq('organization_id',org).eq('job_id',jobId).order('item_index'): {data:[],error:null};
     if(items.error)throw items.error;
-    return json({sourceUrl:ELRING.url,readAllowed,publishAllowed,jobs:jobs.data,items:items.data.map(item=>({
+    const maxReviewCodes=source.data?.metadata?.bounded_review_only===true?3:100;
+    return json({sourceUrl:ELRING.url,readAllowed,publishAllowed,maxReviewCodes,jobs:jobs.data,items:items.data.map(item=>({
       productCode:item.product_code,state:item.state,error:item.error_message,runId:item.run_id,
       fields:item.field_status||{},sourceChecks:item.source_checks||{},lifecycle:item.lifecycle||null,limitations:item.limitations||[],
       ...(withValues?{values:item.source_values||{}}:{})}))});

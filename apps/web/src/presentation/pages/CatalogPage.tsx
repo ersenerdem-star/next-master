@@ -1384,11 +1384,17 @@ export function CatalogPage() {
     if (!brand.trim()) return;
     const brandKey=brand.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
     if (["zf","sachs","boge","trw","lemforder","wabco"].includes(brandKey)) { setShowZfEngine(true); return; }
-    if (brandKey === "elring") { setShowWilminkSupport(true); return; }
+    if (brandKey === "elring") { setShowElringEngine(true); return; }
     setShowBrandEngine(true);
   }
 
-  async function handleSyncSelectedBrand() { openCatalogEngine(catalogBrand); }
+  function handleSyncSelectedBrand() {
+    if (catalogBrand.trim().toLowerCase() === "elring") {
+      setShowWilminkSupport(true);
+      return;
+    }
+    openCatalogEngine(catalogBrand);
+  }
 
 
   return (
@@ -1484,6 +1490,11 @@ export function CatalogPage() {
               {t("catalog.actions.importCsv")}
             </Button>
             <Button variant="secondary" onClick={()=>setShowEngineOverview(true)} disabled={!isOnline}>{locale==='tr'?'Marka Motorları':'Brand Engines'}</Button>
+            {catalogBrand === "Elring" ? (
+              <Button variant="secondary" disabled={!isOnline} onClick={() => openCatalogEngine(catalogBrand)}>
+                {locale === "tr" ? "Elring · Resmî Kaynak İncelemesi" : "Elring · Official Source Review"}
+              </Button>
+            ) : null}
             {catalogBrand === 'Victor Reinz' ? <Button variant="secondary" disabled={!isOnline} onClick={()=>setShowWilminkSupport(true)}>{locale==='tr'?'Victor Reinz · Wilmink Otomatik Tarama':'Victor Reinz · Wilmink Automatic Discovery'}</Button> : null}
             {['INA','Mahle','Glyco','Goetze','Nural'].includes(catalogBrand) ? <Button variant="secondary" disabled={!isOnline} onClick={()=>setShowWilminkSupport(true)}>{locale==='tr'?'Wilmink ile eksikleri tamamla':'Complete missing fields with Wilmink'}</Button> : null}
             {catalogBrand ? (

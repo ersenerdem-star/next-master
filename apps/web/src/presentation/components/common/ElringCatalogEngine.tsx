@@ -25,6 +25,7 @@ export function ElringCatalogEngine({onClose,onPublished,defaultSegment=''}:{onC
  const job=data?.jobs.find(j=>j.id===jobId);
  useEffect(()=>{if(job?.status==='completed'&&!published.current.has(job.id)){published.current.add(job.id);onPublished();}},[job,onPublished]);
  const parsed=[...new Map(codes.split(/[\n,;]+/).map(c=>c.trim()).filter(Boolean).map(c=>[c.replace(/[^a-z0-9]/gi,'').toUpperCase(),c])).values()];
+ const maxReviewCodes=data?.maxReviewCodes??100;
  const running=job?.status==='running'&&Boolean(job.lease_expires_at&&new Date(job.lease_expires_at).getTime()>Date.now());
  const act=async(action:'start'|'resume'|'publish')=>{setBusy(true);setError('');setNotice('');try{
   if(action==='start')requestKey.current ||= crypto.randomUUID();
@@ -47,11 +48,11 @@ export function ElringCatalogEngine({onClose,onPublished,defaultSegment=''}:{onC
   <p className="info-text">{tr?'Sayfayı kapatmak işi silmez. Ürün bilgileri, replacement ve discontinued kaynak kanıtıyla işlenir; görseller kontrollü onayda kalır.':'Closing this page preserves the job. Product facts, replacements and discontinued signals retain source evidence; images remain subject to controlled approval.'}</p>
   {friendlyError?<p role="alert" className="error-text">{friendlyError}</p>:null}{notice?<p role="status">{notice}</p>:null}
   <fieldset disabled={busy||!data?.readAllowed}><legend>{tr?'Yeni inceleme paketi':'New review collection'}</legend>
-   <label className="field"><span className="field__label">{tr?'Ürün kodları — satır veya virgülle ayrılmış, en fazla 100':'Product codes — one per line or comma separated, up to 100'}</span>
+   <label className="field"><span className="field__label">{tr?`Ürün kodları · satır veya virgülle ayrılmış · en fazla ${maxReviewCodes}`:`Product codes · one per line or comma separated · up to ${maxReviewCodes}`}</span>
     <textarea className="field__input" rows={4} value={codes} placeholder="115.100" onChange={e=>{setCodes(e.target.value);requestKey.current=null;}}/></label>
    <Select label={tr?'Kaynakta bulunmayan ürünler için market segment':'Market segment when missing at source'} value={segment} onChange={v=>{setSegment(v);requestKey.current=null;}}
     options={[{value:'',label:tr?'Segment seçin':'Select segment'},...CATALOG_MARKET_SEGMENT_OPTIONS.filter(option=>supportedSegments.includes(option.value))]}/>
-   <Button onClick={()=>void act('start')} disabled={!parsed.length||parsed.length>100||!segment} busy={busy}>{tr?'İnceleme için topla':'Collect for review'}</Button>
+   <Button onClick={()=>void act('start')} disabled={!parsed.length||parsed.length>maxReviewCodes||!segment} busy={busy}>{tr?'İnceleme için topla':'Collect for review'}</Button>
   </fieldset>
   {data&&!data.readAllowed?<p role="status">{tr?'Resmi kaynak okuma yetkisi hazır değil.':'Official source read authorization is not ready.'}</p>:null}
   {data?.jobs.length?<section>
