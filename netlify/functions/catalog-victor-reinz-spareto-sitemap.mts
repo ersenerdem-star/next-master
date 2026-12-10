@@ -62,7 +62,13 @@ export function parseVictorReinzSparetoSitemap(body: Buffer, kind: SitemapKind):
     }
   }
   if (bytes.length > xmlLimit) throw new SitemapFailure('SPARETO_SITEMAP_XML_LIMIT');
-  const locations = sitemapLocations(bytes.toString('utf8'), kind);
+  let xml: string;
+  try {
+    xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new SitemapFailure('SPARETO_SITEMAP_XML_INVALID');
+  }
+  const locations = sitemapLocations(xml, kind);
 
   if (kind === 'index') {
     if (locations.some(url => !shardUrl.test(url)) || new Set(locations).size !== locations.length) {
@@ -80,7 +86,7 @@ export function parseVictorReinzSparetoSitemap(body: Buffer, kind: SitemapKind):
 }
 
 async function readSitemapResponse(response: Response) {
-  if (!response.ok) {
+  if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
     throw new SitemapFailure(`SPARETO_SITEMAP_HTTP_${response.status}`, response.status === 408 || response.status >= 500);
   }

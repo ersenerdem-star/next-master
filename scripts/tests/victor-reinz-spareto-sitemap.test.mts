@@ -104,6 +104,7 @@ test('parks access denials, redirects and malformed bodies and retains the curso
   for (const [expected, status, body] of [
     ['SPARETO_SITEMAP_HTTP_403', 403, ''],
     ['SPARETO_SITEMAP_HTTP_302', 302, ''],
+    ['SPARETO_SITEMAP_HTTP_206', 206, xml('shard', [exact])],
     ['SPARETO_SITEMAP_XML_INVALID', 200, '<html>error</html>'],
     ['SPARETO_SITEMAP_HTTP_502', 502, ''],
   ] as const) {
