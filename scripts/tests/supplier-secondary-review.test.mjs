@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {PGlite} from '@electric-sql/pglite';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {readFileSync,readdirSync} from 'node:fs';import {PGlite} from '@electric-sql/pglite';
 import {planSparetoMissingCompletion} from '../../netlify/functions/_shared/catalog/catalog-completion-review.mjs';
 import {runSupplierSecondaryReviews,secondaryDispatchHeaders,requireSecondaryDispatch} from '../../netlify/functions/_shared/catalog/supplier-secondary-worker.mts';
 import {findExactSparetoProductUrl,fetchExactSparetoSecondary} from '../../netlify/functions/_shared/catalog/spareto-secondary-provider.mjs';
@@ -8,6 +8,8 @@ create function auth.role()returns text language sql as $$select current_setting
 create function auth.uid()returns uuid language sql as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
 create function current_profile_org_id()returns uuid language sql as $$select nullif(current_setting('request.org',true),'')::uuid$$;
 create function normalize_catalog_product_code(text)returns text immutable language sql as $$select upper(regexp_replace($1,'\\s','','g'))$$;
+create table organizations(id uuid primary key);
+insert into organizations values('${org}');
 create table profiles(id uuid,organization_id uuid,role text,is_active boolean);
 create table brands(id uuid,organization_id uuid,name text);
 create table catalog_external_sources(organization_id uuid,source_key text,is_active boolean,license_posture text,credential_boundary text,rate_limit_posture text,metadata jsonb);
@@ -25,6 +27,8 @@ await db.exec(readFileSync('supabase/migrations/20261021165225_supplier_secondar
 await db.exec('create table public.catalog_brand_jobs(id uuid,status text,lease_expires_at timestamptz,manifest jsonb)');
 const currentClaim=readFileSync('supabase/migrations/20261021183654_schaeffler_spareto_reviewed_corrections.sql','utf8').match(/create or replace function public\.claim_supplier_catalog_secondary_review\(\)[\s\S]*?\nend\$\$;/)?.[0];
 if(!currentClaim)throw Error('CURRENT_SECONDARY_CLAIM_NOT_FOUND');await db.exec(currentClaim);
+const keywordHold=readdirSync('supabase/migrations').find(file=>file.endsWith('_spareto_keyword_access_hold.sql'));
+if(!keywordHold)throw Error('SECONDARY_KEYWORD_ACCESS_MIGRATION_NOT_FOUND');await db.exec(readFileSync(`supabase/migrations/${keywordHold}`,'utf8'));
 await db.exec(`set request.jwt.claim.role='service_role';set request.org='${org}';set request.jwt.claim.sub='${actor}'`);return db;}
 const rpc=async(db,name,args=[])=> (await db.query(`select ${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) r`,args)).rows[0].r;
 async function enqueue(db,overrides={}){const evidence={authority:'official',sourceOutcome:'matched',sourceUrl:'https://automotive.skf.com/eur/en/product-catalogue/VKBA906',fingerprint:'a'.repeat(64),sourceEan:'7316575793906',lifecycle:{checks:{replacement:'unsupported',discontinued:'unsupported'}},...overrides};
@@ -119,4 +123,23 @@ test('a changed product identity is held without poisoning subsequent automatic 
 const {claim}=await staged(db);await db.query("update catalog_external_sources set metadata=metadata||$1::jsonb",[JSON.stringify({approval_actor:actor,secondary_review_automatic_apply_allowed:true,automatic_fields:['origin','hs_code','ean']})]);
 await db.exec("update catalog_products set product_code='VKBA-906'");const r=await rpc(db,'apply_supplier_catalog_secondary_approved',[claim.id]);assert.equal(r.status,'held');assert.equal(await rpc(db,'apply_supplier_catalog_secondary_approved',[]),null);
 assert.equal((await db.query('select origin from catalog_products')).rows[0].origin,null);
+}finally{await db.close();}});
+
+
+test('confirmed keyword access denial stops the search queue without touching exact or reviewed work',async()=>{const db=await setup();try{
+ const {claim:reviewed}=await staged(db);
+ const evidence={authority:'official',sourceOutcome:'matched',sourceUrl:'https://automotive.skf.com/eur/en/VKBA906',fingerprint:'a'.repeat(64),sourceEan:'7316575793906'};
+ for(const row of [2,3,4])await db.query("insert into supplier_price_ingestion_internal.catalog_enrichment_changes values($1,'official',$2,$3,'VKBA906',$4,'[]','[\"origin\",\"hs_code\"]')",[job,row,product,JSON.stringify(evidence)]);
+ const deniedDetail=await rpc(db,'claim_supplier_catalog_secondary_review');
+ await rpc(db,'finish_supplier_catalog_secondary_review',[deniedDetail.id,deniedDetail.token,{requestUrl:'https://spareto.com/products/skf-wheel-bearing-kit/vkba-906',httpStatus:403},null,'SPARETO_HTTP_403']);
+ const deniedSearch=await rpc(db,'claim_supplier_catalog_secondary_review');
+ assert.ok(deniedSearch.id);
+ const searchUrl='https://spareto.com/products?keywords=VKBA906';
+ assert.deepEqual(await rpc(db,'finish_supplier_catalog_secondary_review',[deniedSearch.id,deniedSearch.token,{requestUrl:searchUrl,httpStatus:403},null,'SPARETO_HTTP_403']),{status:'blocked'});
+ assert.equal(await rpc(db,'claim_supplier_catalog_secondary_review'),null);
+ const rows=(await db.query('select organization_id,review_id,request_url from supplier_price_ingestion_internal.catalog_secondary_keyword_access_holds')).rows;
+ assert.deepEqual(rows,[{organization_id:org,review_id:deniedSearch.id,request_url:searchUrl}]);
+ assert.equal((await db.query("select count(*)::int n from supplier_price_ingestion_internal.catalog_secondary_reviews where status='queued'")).rows[0].n,1);
+ assert.equal((await db.query('select origin from catalog_products')).rows[0].origin,null);
+ assert.equal((await rpc(db,'apply_supplier_catalog_secondary_reviews',[[reviewed.id]]))[0].status,'applied');
 }finally{await db.close();}});
