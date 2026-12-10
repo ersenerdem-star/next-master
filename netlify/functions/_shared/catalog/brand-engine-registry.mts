@@ -60,6 +60,11 @@ export function assertBrandEngineSource(source:any,brand:string,{publish=false,s
  if(def.family==='victor_reinz_spareto_review'&&(publish||source.robots_posture!=='allowed'||source.base_url!==VICTOR_REINZ_SPARETO_LISTING
     ||source.metadata?.exact_product_review_only!==true||source.metadata?.automatic_apply!==false
     ||source.metadata?.public_republication!==false||source.metadata?.automated_read_only_approved!==true))throw Error('VICTOR_REINZ_SPARETO_REVIEW_ONLY');
+ if(def.sourceKey===WILMINK_VICTOR_REINZ_SOURCE&&(publish||source.robots_posture!=='allowed'||source.base_url!==def.sourceUrl
+    ||source.metadata?.listing_available!==true||source.metadata?.victor_reinz_discovery_approved!==true
+    ||source.metadata?.automated_read_only_approved!==true||source.metadata?.internal_observation_allowed!==true
+    ||source.metadata?.automatic_apply!==false||source.metadata?.brand_engine_enrichment_allowed!==false
+    ||source.metadata?.public_republication!==false))throw Error('VICTOR_REINZ_WILMINK_SCHEDULED_REVIEW_ONLY');
  if(publish&&(source.metadata?.brand_engine_enrichment_allowed!==true||!source.metadata?.approval_actor||!source.metadata?.publication_approval_reference))throw Error('OFFICIAL_ENGINE_PUBLICATION_NOT_APPROVED');
  return def;
 }

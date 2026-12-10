@@ -16,6 +16,7 @@ export default async(req:Request)=>{
  const brand=brands.data.find(b=>b.name===brandName);if(!brand)return json({error:'Brand not registered'},400);
  let def;try{def=brandEngineForSource(brand.name,body?.sourceKey||params.get('sourceKey')||undefined);}catch{return json({error:'BRAND_SOURCE_CONFIGURATION_CHANGED'},400);}
  const wilmink=def.family.startsWith('wilmink_'),support=def.family==='wilmink_support';
+ const victorWilmink=support&&def.sourceKey==='wilmink_victor_reinz_product_catalog';
  const source=def.sourceKey?await db.from('catalog_external_sources').select('*').eq('organization_id',org).eq('source_key',def.sourceKey).maybeSingle():{data:null,error:null};
  let readAllowed=false,publishAllowed=false;try{if(source.error)throw source.error;assertBrandEngineSource(source.data,brand.name,{sourceKey:def.sourceKey||undefined});readAllowed=true;assertBrandEngineSource(source.data,brand.name,{publish:true,sourceKey:def.sourceKey||undefined});publishAllowed=true;}catch{}
  if(req.method==='GET'){
@@ -27,13 +28,14 @@ export default async(req:Request)=>{
  const discovery=wilmink?await db.rpc(support?'get_catalog_wilmink_support_status':'get_catalog_wilmink_status',support?{input_org:org,input_brand:brand.name}:{input_org:org}):{data:null,error:null};if(discovery.error)throw discovery.error;
  if(discovery.data?.failed){const failed=await db.from('catalog_brand_jobs').select('error_message').eq('organization_id',org).eq('manifest->>source_key',def.sourceKey!).eq('manifest->>adapter',support?'wilmink-support-discovery.v1':'wilmink-kolbenschmidt-discovery.v1').eq('status','failed').order('updated_at',{ascending:false}).limit(1).maybeSingle();if(failed.error)throw failed.error;discovery.data.error=failed.data?.error_message;}
  const correction=!support&&['INA','FAG','LUK'].includes(brand.name)?await db.rpc('get_catalog_spareto_correction_status',{input_org:org,input_brand:brand.name}):{data:null,error:null};
- const applications=wilmink?await db.rpc('get_catalog_wilmink_application_progress',{input_org:org,input_source:def.sourceKey}):{data:null,error:null};if(applications.error)throw applications.error;
+ const applications=wilmink&&!victorWilmink?await db.rpc('get_catalog_wilmink_application_progress',{input_org:org,input_source:def.sourceKey}):{data:null,error:null};if(applications.error)throw applications.error;
  const jobId=params.get('jobId')||jobs.data[0]?.id;
  if(jobId){const selected=await db.from('catalog_brand_jobs').select('id,mode,status,total_items,next_index,error_message,created_at,updated_at,lease_expires_at,manifest').eq('id',jobId).eq('organization_id',org).maybeSingle();if(selected.error||!matchesBrandEngineJob(selected.data,def)||(wilmink&&selected.data?.manifest?.adapter!=='brand-exact.v1'))return json({error:'BRAND_JOB_SCOPE_MISMATCH'},400);if(!jobs.data.some(j=>j.id===jobId)&&selected.data)jobs.data.push(selected.data);}
  const items=jobId?await db.from('catalog_brand_review_items').select('product_code,state,error_message,observation,checkpoint').eq('organization_id',org).eq('job_id',jobId).order('item_index'):{data:[],error:null};if(items.error)throw items.error;
  return json({sourceUrl:def.sourceUrl,capability:{reader:def.reader,family:def.family,engineName:'engineName' in def?def.engineName:undefined,workflow:def.workflow,listingAvailable:'listingAvailable' in def?def.listingAvailable:undefined,secondarySources:'secondarySources' in def?def.secondarySources:[],automaticApply:wilmink&&source.data?.metadata?.automatic_apply===true,status:brandEngineCapability(def,source.data)},readAllowed,publishAllowed,discovery:discovery.data,applications:applications.data,correction:correction.error?null:correction.data,jobs:jobs.data,items:(items.data||[]).map(i=>({productCode:i.product_code,state:i.state,error:i.error_message,observation:i.observation,result:i.checkpoint}))});
  }
  if(def.family==='victor_reinz_spareto_review')return json({error:'VICTOR_REINZ_SPARETO_SCHEDULED_REVIEW_ONLY'},409);
+ if(victorWilmink)return json({error:'VICTOR_REINZ_WILMINK_SCHEDULED_REVIEW_ONLY'},409);
  if(!readAllowed)return json({error:'OFFICIAL_ENGINE_NOT_CONFIGURED'},409);
  const action=body?.action;
  if(action==='start'&&def.family==='vag_spareto_review'){

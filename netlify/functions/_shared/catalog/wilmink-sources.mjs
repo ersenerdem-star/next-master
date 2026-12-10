@@ -7,6 +7,7 @@ const sources={
  Mahle:{sourceKey:'wilmink_mahle_support_v1',pageUrl:'https://www.wilminkengineparts.com/en/brands/mahle'},
  Glyco:{sourceKey:'wilmink_glyco_support_v1',pageUrl:'https://www.wilminkengineparts.com/en/brands/glyco'},
  Goetze:{sourceKey:'wilmink_goetze_support_v1',pageUrl:'https://www.wilminkengineparts.com/en/brands/goetze'},
+ 'Victor Reinz':{sourceKey:'wilmink_victor_reinz_product_catalog',pageUrl:'https://www.wilminkengineparts.com/en/brands/victor-reinz'},
  // Nural is present in Wilmink's tagged search results, but has no stable
  // public brand listing. Keep it URL-package only until a listing contract is
  // verified; this prevents a partial search result from being reported as a

@@ -33,6 +33,18 @@ export async function runWilminkDiscovery({db,organizationId,job,maxMs=210000,re
     job.manifest.urls || !config.pageUrl || source.data.base_url!==config.pageUrl ||
     source.data.robots_posture!=='allowed' || source.data.metadata?.listing_available!==true
   ))throw Error('WILMINK_SOURCE_UNAVAILABLE');
+  const victorReinz=config.brand==='Victor Reinz';
+  if(victorReinz&&(
+   job.manifest.wilmink_recurring!==true||source.data.metadata?.victor_reinz_discovery_approved!==true||
+   source.data.metadata?.automated_read_only_approved!==true||source.data.metadata?.internal_observation_allowed!==true||
+   source.data.metadata?.automatic_apply!==false||source.data.metadata?.brand_engine_enrichment_allowed!==false||
+   source.data.metadata?.public_republication!==false
+  ))throw Error('WILMINK_SOURCE_UNAVAILABLE');
+  if(victorReinz){
+   const schedule=await db.from('catalog_wilmink_support_schedule').select('last_job_id')
+    .eq('organization_id',organizationId).eq('brand',config.brand).eq('enabled',true).maybeSingle();
+   if(schedule.error||schedule.data?.last_job_id!==job.id)throw Error('WILMINK_SCHEDULE_UNAVAILABLE');
+  }
   const brand=await db.from('brands').select('id').eq('organization_id',organizationId).eq('name',config.brand).single();if(brand.error)throw Error('WILMINK_BRAND_UNAVAILABLE');
   // Older workers shortened the saved receipt when the same WG article had
   // multiple URLs. Restart only this page if its ordered receipt is damaged.
@@ -44,7 +56,10 @@ export async function runWilminkDiscovery({db,organizationId,job,maxMs=210000,re
     const product=parseWilminkProduct(await read(url),{sourceUrl:url,expectedBrand:config.brand});
     const current=await db.from('catalog_products').select('*').eq('organization_id',organizationId).eq('brand_id',brand.data.id).eq('normalized_code',product.code.replace(/[^a-z0-9]/gi,'').toUpperCase());if(current.error)throw Error(current.error.message);
     const exact=(current.data||[]).filter((p:any)=>exactCatalogCode(p.product_code)===product.code);
-    const review=exact.length===1?wilminkReview(product,exact[0]):{...product,fields:{},before:null,unavailable:exact.length?'CATALOG_IDENTITY_AMBIGUOUS':'CATALOG_PRODUCT_NOT_REGISTERED'};
+    const review=exact.length===1?wilminkReview(product,exact[0]):{
+     ...product,fields:{},before:null,unavailable:exact.length?'CATALOG_IDENTITY_AMBIGUOUS':'CATALOG_PRODUCT_NOT_REGISTERED',
+     ...(victorReinz?{sourceFields:product.fields}:{}),
+    };
     checkpoint.captured.push(Buffer.byteLength(JSON.stringify(review))>128000?{sourceUrl:url,code:product.code,unavailable:'CATALOG_REVIEW_RECEIPT_TOO_LARGE'}:review);
    }catch(e:any){if(!['WILMINK_HTTP_404','WILMINK_EXACT_IDENTITY_INVALID','WILMINK_DESCRIPTION_MISSING'].includes(e.message)&&!catalogRowFailure(e))throw e;checkpoint.captured.push({sourceUrl:url,unavailable:e.message});}
    await save();
