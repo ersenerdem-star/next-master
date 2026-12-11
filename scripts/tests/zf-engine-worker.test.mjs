@@ -2,13 +2,14 @@ import {test} from 'node:test';import assert from 'node:assert/strict';
 import {assertZfSource,collectZfObservation,runZfJob} from '../../netlify/functions/_shared/catalog/zf-job-worker.mjs';
 const source={source_key:'zf_group_official_v2',base_url:'https://aftermarket.zf.com',is_active:true,license_posture:'internal_review_required',credential_boundary:'none',rate_limit_posture:'bounded',metadata:{allowed_brands:['Sachs','Boge','TRW','Lemforder','Wabco','ZF'],automated_read_only_approved:true,internal_observation_allowed:true,internal_catalog_correction_allowed:true,approval_actor:'user',publication_approval_reference:'request'}};
 const observation={brand:'Sachs',code:'318189',fields:{description:'Correct'},raw:{details:{number:'318189',brandName:'SACHS'}},replacementCandidates:[],before:{id:'product'},replacements:[]};
-function setup({mode='stage',claimed=true,lost=false,existing=observation,sourceValue=source}={}){
- const saves=[],calls=[];const db={rpc:async(name,args)=>{calls.push(name);if(name==='claim_catalog_zf_job')return{data:claimed?{next_index:0,total_items:1,mode,lease_token:'token',manifest:{brand:'Sachs'}}:null};
+function setup({mode='stage',claimed=true,lost=false,existing=observation,sourceValue=source,scope,timeoutStatus='paused'}={}){
+ const saves=[],calls=[],retries=[];const db={rpc:async(name,args)=>{calls.push(name);if(name==='claim_catalog_zf_job')return{data:claimed?{next_index:0,total_items:1,mode,lease_token:'token',manifest:{brand:'Sachs',scope}}:null};
   if(name==='heartbeat_catalog_zf_job'&&lost)return{error:{message:'ZF worker lease lost'}};
+  if(name==='retry_catalog_zf_lifecycle_timeout'){retries.push(structuredClone(args));return{data:timeoutStatus};}
   if(name==='checkpoint_catalog_zf_job')saves.push(structuredClone(args));return{data:{status:'completed'}};},from:table=>{
   const value=table==='catalog_external_sources'?sourceValue:table==='brands'?{id:'brand'}:table==='catalog_products'?[{id:'product',product_code:'318189'}]:{product_code:'318189',observation:existing,checkpoint:{}};
   const chain={select:()=>chain,eq:()=>chain,single:async()=>({data:value}),then:(resolve,reject)=>Promise.resolve({data:value}).then(resolve,reject)};return chain;}};
- return{db,saves,calls};
+ return{db,saves,calls,retries};
 }
 test('six brand policy is bounded, internal, separate from other sources and fails closed',()=>{
  for(const brand of source.metadata.allowed_brands)assert.doesNotThrow(()=>assertZfSource(source,brand,{apply:true}));
@@ -31,4 +32,22 @@ test('lost lease and revoked source prevent canonical writes and preserve retry 
 test('source outage saves product-specific checkpoint and never reports success',async()=>{
  const s=setup({existing:null});const r=await runZfJob({db:s.db,organizationId:'org',jobId:'job',requestDelayMs:0,readArticle:async()=>{throw Error('HTTP 503 official source unavailable');}});
  assert.equal(r.status,'failed');assert.equal(s.saves.at(-1).input_advance,false);assert.match(s.saves.at(-1).input_error,/318189.*503/);
+});
+test('transient lifecycle timeout uses the fenced retry without advancing, including its exhausted result',async()=>{
+ for(const [timeoutStatus,error] of [['paused','ZF_SOURCE_TIMEOUT_RETRY'],['failed','ZF_SOURCE_TIMEOUT_RETRIES_EXHAUSTED']]){
+  const s=setup({existing:null,scope:'lifecycle',timeoutStatus});
+  const r=await runZfJob({db:s.db,organizationId:'org',jobId:'job',readArticle:async()=>{throw new DOMException('This operation was aborted','AbortError');}});
+  assert.deepEqual(r,{claimed:true,status:timeoutStatus,error});
+  assert.deepEqual(s.retries,[{input_org:'org',input_job:'job',input_token:'token'}]);
+  assert.deepEqual(s.saves,[]);
+ }
+});
+test('access denials and manual review timeouts are not retried by the lifecycle worker',async()=>{
+ for(const [scope,error] of [['lifecycle',Error('403 Forbidden')],[undefined,new DOMException('timed out','TimeoutError')]]){
+  const s=setup({existing:null,scope});
+  const r=await runZfJob({db:s.db,organizationId:'org',jobId:'job',readArticle:async()=>{throw error;}});
+  assert.equal(r.status,'failed');
+  assert.deepEqual(s.retries,[]);
+  assert.equal(s.saves[0].input_advance,false);
+ }
 });

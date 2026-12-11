@@ -66,6 +66,11 @@ export async function runZfJob({db,organizationId,jobId,fetchImpl=fetch,readArti
    if(pause)return{claimed:true,status:'paused'};
   }catch(error){
    if(error instanceof CatalogSourceDeferred)return deferCatalogSourceJob(db,scope,error,'defer_catalog_zf_source_request');
+   if(job.mode==='stage'&&job.manifest.scope==='lifecycle'&&!observation
+    &&(error?.name==='AbortError'||error?.name==='TimeoutError')){
+    const status=await rpc('retry_catalog_zf_lifecycle_timeout',scope);
+    return{claimed:true,status,error:status==='paused'?'ZF_SOURCE_TIMEOUT_RETRY':'ZF_SOURCE_TIMEOUT_RETRIES_EXHAUSTED'};
+   }
    const message=String(error?.message||'ZF_REQUEST_FAILED').slice(0,350);
    const status=message==='ZF_TIME_WINDOW'?'paused':'failed';
    try{await save('failed',false,status,`${job.manifest.brand} / ${item.product_code}: ${message}`);}catch{/* A lost lease cannot overwrite another owner. */}

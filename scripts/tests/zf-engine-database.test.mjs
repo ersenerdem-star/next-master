@@ -25,6 +25,8 @@ insert into catalog_external_sources(organization_id,source_key,is_active,licens
 insert into catalog_products(organization_id,brand_id,product_code,description,weight_kg,ean) values('${org}','${brand}','318189','Wrong description',4.366,'4013872954728'),('${org}','${brand}','350038','User corrected',4.33,'4059923045922');`);
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220300_catalog_relation_digest_schema.sql',import.meta.url),'utf8'));await db.exec(migration);await db.exec(readFileSync(new URL('../../supabase/migrations/20261019220052_zf_review_projection_bounds.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019221432_zf_corrupt_weight_baseline.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027162701_zf_lifecycle_only_review.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261027165000_zf_lifecycle_automatic_packages.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../../supabase/migrations/20261019222722_zf_reviewed_metadata_quarantine.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261210133129_zf_lifecycle_brand_keyset_selection.sql',import.meta.url),'utf8'));
+await db.exec('alter table public.catalog_zf_jobs add column source_retry_after timestamptz');
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261211112143_zf_lifecycle_brand_failure_isolation.sql',import.meta.url),'utf8'));
 await db.exec("set request.jwt.claim.role='service_role'");return db;}
 async function rpc(db,name,args){const placeholders=args.map((_,i)=>'$'+(i+1)).join(',');return (await db.query(`select ${name}(${placeholders}) r`,args)).rows[0].r;}
 async function start(db,codes=['318189']){const key=crypto.randomUUID();const job=await rpc(db,'start_catalog_zf_job',[org,actor,codes,'Sachs',key]);return {job,key};}
@@ -130,6 +132,86 @@ test('lifecycle scheduler creates only the next reviewed package and stops when 
  assert.equal(await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]),null);
  assert.equal((await db.query('select brand from catalog_zf_lifecycle_completed where organization_id=$1',[org])).rows[0].brand,'Sachs');
  }finally{await db.close();}});
+
+async function seedLifecycleJob(db,name,codes,createdAt,status='reviewed'){
+ const brandId=(await db.query('select id from brands where organization_id=$1 and name=$2',[org,name])).rows[0]?.id;
+ if(!brandId)await db.query('insert into brands values(gen_random_uuid(),$1,$2)',[org,name]);
+ await db.query("update catalog_external_sources set metadata=jsonb_set(metadata,'{allowed_brands}',metadata->'allowed_brands'||to_jsonb($2::text)) where organization_id=$1",[org,name]);
+ const job=await rpc(db,'start_catalog_zf_job',[org,actor,JSON.stringify(codes),name,crypto.randomUUID()]);
+ await db.query(`update catalog_zf_jobs set manifest=manifest||'{"scope":"lifecycle"}'::jsonb,
+  created_at=$2,status=$3,next_index=case when $3='reviewed' then total_items else 0 end where id=$1`,[job.id,createdAt,status]);
+ return job;
+}
+
+test('ZF brand failure keeps existing evidence and the oldest healthy brand advances',async()=>{
+ const db=await setup();
+ try{
+  const failed=await seedLifecycleJob(db,'Boge',['27-B70-0','27-B70-1'],'2026-01-01','queued');
+  await seedLifecycleJob(db,'Sachs',['318189'],'2026-01-02');
+  await seedLifecycleJob(db,'Lemforder',['11111 01'],'2026-01-03');
+  await db.query("insert into catalog_products(organization_id,brand_id,product_code) select $1,id,'22222 01' from brands where organization_id=$1 and name='Lemforder'",[org]);
+
+  const claim=await rpc(db,'claim_catalog_zf_job',[org,failed.id]);
+  const evidence={brand:'Boge',code:'27-B70-0'};
+  await rpc(db,'checkpoint_catalog_zf_job',[org,failed.id,claim.lease_token,0,evidence,{},'reviewed',null,true,null]);
+  await rpc(db,'checkpoint_catalog_zf_job',[org,failed.id,claim.lease_token,1,null,{},'failed','Source request timeout',false,'failed']);
+
+  const next=await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]);
+  assert.equal(next.manifest.brand,'Sachs');
+  assert.deepEqual(next.manifest.codes,['350038']);
+  assert.equal(next.mode,'stage');
+  assert.equal(await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]),null);
+  assert.deepEqual((await db.query('select status,next_index,error_message from catalog_zf_jobs where id=$1',[failed.id])).rows[0],
+   {status:'failed',next_index:1,error_message:'Source request timeout'});
+  assert.deepEqual((await db.query('select observation from catalog_zf_job_items where job_id=$1 and item_index=0',[failed.id])).rows[0].observation,evidence);
+
+  const healthy=await rpc(db,'claim_catalog_zf_job',[org,next.id]);
+  await rpc(db,'schedule_catalog_zf_job',[org,failed.id,false]);
+  assert.equal(await rpc(db,'claim_catalog_zf_job',[org,failed.id]),null);
+  await rpc(db,'checkpoint_catalog_zf_job',[org,next.id,healthy.lease_token,0,await receipt(db,'350038'),{},'reviewed',null,true,null]);
+  const resumed=await rpc(db,'claim_catalog_zf_job',[org,failed.id]);
+  assert.equal(resumed.next_index,1);
+  assert.deepEqual(resumed.manifest.codes,['27-B70-0','27-B70-1']);
+  assert.equal((await db.query('select count(*)::int n from catalog_zf_item_applications')).rows[0].n,0);
+ }finally{await db.close();}
+});
+
+test('future brand retry leaves another ZF brand eligible while due work and shared budget wait retain priority',async()=>{
+ const db=await setup();
+ try{
+  const paused=await seedLifecycleJob(db,'Boge',['27-B70-0'],'2026-01-01','paused');
+  await seedLifecycleJob(db,'Sachs',['318189'],'2026-01-02');
+
+  await db.query("update catalog_zf_jobs set source_retry_after=now()+interval '15 minutes',error_message='CATALOG_SOURCE_BUDGET_WAIT' where id=$1",[paused.id]);
+  assert.equal(await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]),null);
+  await db.query("update catalog_zf_jobs set source_retry_after=now()-interval '1 second',error_message='ZF source timeout retry' where id=$1",[paused.id]);
+  assert.equal(await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]),null);
+
+  await db.query("update catalog_zf_jobs set source_retry_after=now()+interval '15 minutes' where id=$1",[paused.id]);
+  const next=await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]);
+  assert.equal(next.manifest.brand,'Sachs');
+  assert.equal((await db.query('select status from catalog_zf_jobs where id=$1',[paused.id])).rows[0].status,'paused');
+  await db.exec("set request.jwt.claim.role='authenticated'");
+  await assert.rejects(rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]),/Service role/);
+ }finally{await db.close();}
+});
+
+test('one rejected brand manifest cannot abort admission of the next healthy brand',async()=>{
+ const db=await setup();
+ try{
+  const boge=await seedLifecycleJob(db,'Boge',['27-B70-0'],'2026-01-01');
+  await seedLifecycleJob(db,'Sachs',['318189'],'2026-01-02');
+  await db.query(`insert into catalog_products(organization_id,brand_id,product_code)
+   select $1,b.id,c.code from brands b cross join (values ('27 B70 9'),('27B709')) c(code)
+   where b.organization_id=$1 and b.name='Boge'`,[org]);
+  const next=await rpc(db,'enqueue_next_catalog_zf_lifecycle_job',[org]);
+  assert.deepEqual(next.manifest.codes,['350038']);
+  assert.equal(next.manifest.brand,'Sachs');
+  assert.deepEqual((await db.query("select id,status from catalog_zf_jobs where manifest->>'brand'='Boge'")).rows,
+   [{id:boge.id,status:'reviewed'}]);
+ }finally{await db.close();}
+});
+
 test('blocks replacement loops and ambiguous successor sets; does not overwrite a conflicting manual map',async()=>{const db=await setup();try{
  await db.query('insert into item_code_references(organization_id,brand_id,old_code,new_code) values($1,$2,$3,$4)',[org,brand,'350038','318189']);
  const obs=await receipt(db);const j=await ready(db,obs);assert.equal((await apply(db,j)).relations[0].status,'cycle_or_depth_conflict');
