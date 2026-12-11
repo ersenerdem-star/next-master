@@ -18,7 +18,43 @@ import { prepareRomanyImpact } from './romany-price-impact.mjs';
 const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
 const supplier = leyoScaniaTargets.get('scania').supplier;
+const additionalBrands = [
+  ['aston-martin', 'Aston Martin', '585e4d3e-3ec1-5671-a01a-97056e933fa0'],
+  ['bentley', 'Bentley', '1e38ce2b-e6d4-5e49-90d1-69aa3c95e0e3'],
+  ['byd', 'BYD', '877ef1ad-20c2-504a-aa57-d7e7e1427405'],
+  ['daihatsu', 'Daihatsu', '65b4a8ea-63bd-52bc-bf71-af30194c6b15'],
+  ['fca', 'FCA', '202b8d14-8ab7-50bf-9884-b0a030f20105'],
+  ['ferrari', 'Ferrari', '61cae84d-eb87-5b34-bf89-584f7c38c1ed'],
+  ['honda', 'Honda', '165a5182-2f43-51a6-96d2-0378122faf98'],
+  ['hyundai-kia', 'Hyundai&Kia', '4d263307-befc-575d-8934-00ab012befdf'],
+  ['jaguar', 'Jaguar', '0adf7c05-40a6-5e7e-a435-b21d8d84ab5f'],
+  ['lamborghini', 'Lamborghini', '5d035a1b-15dc-5cfa-8508-8a1bef0459ef'],
+  ['land-rover', 'Land Rover', 'f5876f86-b650-5e1e-8f5a-ad3dce9e495c'],
+  ['ligier', 'Ligier', '56ac6489-0abe-5b2a-92cb-3ef9340f4c78'],
+  ['lynk-co', 'Lynk & Co', '6ef32590-2b3b-5815-9848-4c0409151d99'],
+  ['maserati', 'Maserati', '83cbe729-f341-5407-b4f2-54ceeb2ed26f'],
+  ['maxus', 'Maxus', '0eb219bb-ff59-5cc1-b37c-019934927658'],
+  ['mazda', 'Mazda', 'e176c20d-118b-5900-a1c0-60eeedfcc6e6'],
+  ['mg', 'MG', '4a19afa5-6f01-54bc-8c27-b46c2156ce9f'],
+  ['mitsubishi', 'Mitsubishi', 'b23ebb9b-5541-56ca-b2d5-83e1592b8c0d'],
+  ['nissan', 'Nissan', 'ae8870f9-b569-50d7-8a6a-051fa46368f5'],
+  ['opel', 'Opel', '3a6a4235-0681-5945-8b97-b502b1077a12'],
+  ['ora', 'Ora', '7999ebac-4c5a-5bee-9819-446a44e8dd45'],
+  ['psa', 'PSA', '7f517891-9293-5c75-aae2-b5285eb51989'],
+  ['renault-truck', 'Renault Truck', 'ebada714-c54a-5f54-aafd-debff48cbc8c'],
+  ['renault', 'Renault', 'dcd85072-2e13-57bc-8f7e-1832bda94584'],
+  ['seres', 'Seres', '68cf91a8-8d6a-575d-92d1-8811e9944d60'],
+  ['ssangyong', 'SsangYong', '77f53451-9584-53d3-a081-cfe0c7e7477e'],
+  ['subaru', 'Subaru', '3ac4b559-e749-5a03-85f5-b991874538cb'],
+  ['suzuki', 'Suzuki', 'dd6090ba-a733-5c35-8c0f-7efaa065e3e2'],
+  ['toyota', 'Toyota', 'b233cbd8-d05e-5365-9e10-f3a1a7a84c7b'],
+  ['vag', 'VAG', 'b0261209-0000-4000-8000-000000000004'],
+  ['volvo', 'Volvo', '1f0a0374-bf6c-5065-9d44-c9a1e723bb10'],
+  ['xpeng', 'Xpeng', '7aa18dce-1d65-5609-ac72-47fcba78530c'],
+];
+
 const sources = new Map([
+  ...additionalBrands.map(([slug, name, brand]) => [slug, { name, supplier, brand, allowFirstList: true, discardLocalCopyAfterStaging: true }]),
   ['bmw', { name: 'BMW', supplier, brand: 'f4545541-f718-4c97-b894-25ee59633cfa', allowFirstList: true }],
   ['ford', { name: 'Ford', supplier, brand: 'b805aef2-0b00-45ab-b89b-419a0b1cb8ca', allowFirstList: true }],
   ['isuzu', { name: 'Isuzu', supplier, brand: '6e661df7-6038-4f96-b96a-187df55e4761', allowFirstList: true }],
@@ -30,7 +66,7 @@ const sources = new Map([
   ['volvo-truck', { name: 'Volvo Truck', supplier, brand: '8c29da00-4a94-49d5-9c82-42eb08a7c099' }],
 ]);
 const maxArchive = 350_000_000;
-const maxWorkbook = 25_000_000;
+const maxWorkbook = 40_000_000;
 const pollInterval = 6 * 60 * 60_000;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const shaPattern = /^[0-9a-f]{64}$/;
@@ -134,7 +170,7 @@ async function getBaseline(slug, source, manifest) {
   const firstList = sources.get(slug)?.allowFirstList &&
     manifest.version === 'first-' + slug && manifest.kind === 'first' && manifest.rowCount === 0;
   const published = /^p-[0-9a-f-]{36}$/.test(manifest.version ?? '') && manifest.kind === 'published' &&
-    Number.isSafeInteger(manifest.rowCount) && manifest.rowCount > 0 && manifest.rowCount <= 2_000_000;
+    Number.isSafeInteger(manifest.rowCount) && manifest.rowCount > 0 && manifest.rowCount <= 3_000_000;
   if ((!firstList && !published) || !datePattern.test(manifest.date)) throw Error('LEYO_BASELINE_MANIFEST');
   const lines = [];
   let after = '';
@@ -174,12 +210,12 @@ async function collect(env, url, root, signal) {
   const scratch = await mkdtemp(join(scratchLocation, 'leyo-folder-'));
   try {
     const archivePath = join(scratch, 'folder.zip');
-    await downloadFolder(url, archivePath, signal);
+    await downloadFolder(url, archivePath, AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]));
     const archive = await unzipper.Open.file(archivePath);
     for (const [slug, target] of sources) {
       signal.throwIfAborted();
       try {
-        await prepareSource({ slug, target, archive, env, root, signal });
+        await prepareSource({ slug, target, archive, env, root, signal: AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]) });
       } catch (error) {
         log('needs_attention', { brand: target.name, error: errorCode(error) });
       }
@@ -264,6 +300,10 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
   await review(root, signal);
   const queued = await readJson(join(snapshot, 'staging-review.json'));
   if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
+  if (target.discardLocalCopyAfterStaging && !receipt.requiresReview) {
+    await rm(join(snapshot, 'review'), { recursive: true, force: true });
+    await rm(join(snapshot, 'source.xlsx'), { force: true });
+  }
   log('staged', { brand: target.name, sourceDate: date, releaseId: queued.releaseId, candidateRows: receipt.candidateRows });
 }
 
@@ -308,7 +348,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   process.once('SIGINT', () => controller.abort());
   do {
     try {
-      await collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), AbortSignal.any([controller.signal, AbortSignal.timeout(20 * 60_000)]));
+      await collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), controller.signal);
     } catch (error) {
       if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) });
     }

@@ -25,6 +25,18 @@ test('recognizes only the newest unambiguous Scania workbook at the folder root'
   assert.throws(() => leyoFolderUrl('https://example.test/scl/fo/folder/hash?rlkey=key'), /LEYO_FOLDER_URL_REQUIRED/);
 });
 
+test('keeps Leyo groups and similarly named passenger and truck lists in their own scope', () => {
+  const file = (brand, uncompressedSize = 100) => ({ path: brand + '_2026-12-11.xlsx', uncompressedSize });
+  const entries = ['Renault', 'Renault Truck', 'Hyundai&Kia', 'Last Minute Offer'].map(brand => file(brand));
+  const vag = file('Vag', 30_000_000);
+  entries.push(vag);
+  assert.equal(selectLeyoWorkbook(entries, 'Renault').entry, entries[0]);
+  assert.equal(selectLeyoWorkbook(entries, 'Renault Truck').entry, entries[1]);
+  assert.equal(selectLeyoWorkbook(entries, 'Hyundai&Kia').entry, entries[2]);
+  assert.equal(selectLeyoWorkbook(entries, 'VAG').entry, vag);
+  assert.throws(() => selectLeyoWorkbook(entries, 'Kia'), /LEYO_SCANNED_FILE_UNCLEAR/);
+});
+
 test('a newer workbook with identical published prices does not require a second upload', () => {
   const checksum = 'a'.repeat(64);
   const manifest = { kind: 'published', sourceDate: '2026-12-08', sourceSha256: checksum, rowCount: 18443 };
