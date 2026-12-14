@@ -64,6 +64,7 @@ const currentSchedule=async db=>(await db.query(`select * from ${scheduleTable} 
 
 const supportTable='catalog_wilmink_support_schedule';
 const elringListing='https://www.wilminkengineparts.com/en/brands/elring';
+const victorListing='https://www.wilminkengineparts.com/en/brands/victor-reinz';
 const elringUrl='https://www.wilminkengineparts.com/en/shaft-seal-crankshaft/wg1194774';
 const elringHtml=readFileSync(new URL('./fixtures/wilmink-elring-product.html',import.meta.url),'utf8');
 const supportCompletionRepair=readFileSync(new URL('../../supabase/migrations/20261204090945_wilmink_support_completion_brands.sql',import.meta.url),'utf8');
@@ -237,7 +238,7 @@ async function readySupport(db,id,{nextPage=2,lastPage}={}){
  const productHtml=name==='Elring'?elringHtml:html.replaceAll('Kolbenschmidt',name);
  const product=wilminkReview(parseWilminkProduct(productHtml,{sourceUrl,expectedBrand:name}),before);
  const sourcePage=Number(new URL(claim.manifest.page_url).searchParams.get('page')||1);
- const listing=elringListing.replace('elring',name.toLowerCase());
+ const listing=name==='Victor Reinz'?victorListing:elringListing.replace('elring',name.toLowerCase());
  const page={pageUrl:claim.manifest.page_url,page:sourcePage,pageFingerprint:'b'.repeat(64),urls:[sourceUrl],
   nextUrl:nextPage===null?null:`${listing}?page=${nextPage}`,lastPage:lastPage??(nextPage===null?sourcePage:349)};
  await rpc(db,'checkpoint_catalog_brand_job',[org,claim.id,claim.lease_token,0,null,{page,captured:[product]},'pending',null,false,null]);
@@ -329,6 +330,88 @@ test('recurring support excludes unauthorized listings and admits one brand unti
   const mahle=await admitSupport(db);assert(mahle);assert.notEqual(mahle,elring);
   assert.equal((await supportStatus(db,'Mahle')).currentPage,1);
   assert.equal((await db.query(`select last_job_id from ${supportTable} where brand='Elring'`)).rows[0].last_job_id,elring);
+ }finally{await db.close();}
+});
+
+test('Victor Reinz retries a stale cursor, seals valid range evidence and starts a fresh scan without writing products',async()=>{
+ const db=await setupRecurring({support:true});
+ try{
+  for(const file of ['20261210103213_victor_reinz_wilmink_recurring_review.sql','20261214104412_victor_reinz_wilmink_page_range_recovery.sql']){
+   await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
+  }
+  const brandId=crypto.randomUUID();
+  const sourceKey='wilmink_victor_reinz_product_catalog';
+  await db.query("insert into brands values($1,$2,'Victor Reinz')",[brandId,org]);
+  await db.query("insert into catalog_products(organization_id,brand_id,product_code) values($1,$2,'41504600')",[org,brandId]);
+  await db.query(`insert into catalog_external_sources
+   (organization_id,source_key,base_url,is_active,license_posture,robots_posture,credential_boundary,rate_limit_posture,metadata)
+   values($1,$2,$3,true,'allowed','allowed','none','bounded',$4)`,
+   [org,sourceKey,victorListing,JSON.stringify({
+    allowed_brands:['Victor Reinz'],automated_read_only_approved:true,automatic_apply:false,
+    brand_engine_enrichment_allowed:false,brand_engine_read_allowed:true,internal_observation_allowed:true,
+    listing_available:true,public_republication:false,victor_reinz_discovery_approved:true,
+   })]);
+  const productsBefore=(await db.query('select to_jsonb(p)b from catalog_products p order by p.id')).rows;
+  const pricesBefore=(await db.query('select * from price_guard')).rows;
+  const schedule=async()=>(await db.query(`select page,last_job_id,next_at from ${supportTable} where brand='Victor Reinz'`)).rows[0];
+  const due=()=>db.query(`update ${supportTable} set next_at=now()-interval '1 second' where brand='Victor Reinz'`);
+  await scheduleSupport(db,'Victor Reinz');
+  await db.query(`update ${supportTable} set page=218 where brand='Victor Reinz'`);
+
+  const oldJob=await admitSupport(db);
+  const oldClaim=await rpc(db,'claim_catalog_brand_job',[org,oldJob]);
+  const checkpoint=(claim,value={},error=null)=>rpc(db,'checkpoint_catalog_brand_job',[
+   org,claim.id,claim.lease_token,0,null,value,'pending',error,false,error?'failed':null,
+  ]);
+  await checkpoint(oldClaim,{},'WILMINK_BRAND_PAGE_EMPTY_OR_INVALID');
+  await due();
+  assert.equal(await admitSupport(db),null);
+  assert(new Date((await supportStatus(db,'Victor Reinz')).nextAt)>new Date());
+  await db.query("update catalog_brand_jobs set updated_at=now()-interval '31 minutes' where id=$1",[oldJob]);
+  assert.equal(await admitSupport(db),oldJob);
+  const claim=await rpc(db,'claim_catalog_brand_job',[org,oldJob]);
+
+  const rangeProbe={
+   checkedAt:new Date().toISOString(),
+   outOfRange:{pageUrl:victorListing+'?page=218',page:218,displayedPage:130,lastPage:130,pageFingerprint:'a'.repeat(64),hasProductCards:false},
+   first:{pageUrl:victorListing,page:1,displayedPage:1,lastPage:130,pageFingerprint:'b'.repeat(64),hasProductCards:true,nextUrl:victorListing+'?page=2'},
+   terminal:{pageUrl:victorListing+'?page=130',page:130,displayedPage:130,lastPage:130,pageFingerprint:'c'.repeat(64),hasProductCards:true,nextUrl:null},
+  };
+  const recover=async(token=claim.lease_token)=>rpc(db,'complete_victor_reinz_wilmink_range_recovery',[org,oldJob,token]);
+  await assert.rejects(recover(crypto.randomUUID()),/WILMINK_RANGE_LEASE_INVALID/);
+  await checkpoint(claim,{rangeProbe:{...rangeProbe,terminal:{...rangeProbe.terminal,hasProductCards:false}}});
+  await assert.rejects(recover(),/WILMINK_BRAND_PAGE_RANGE_UNCONFIRMED/);
+  assert.equal((await schedule()).page,218);
+  await checkpoint(claim,{rangeProbe});
+  await db.query('update catalog_external_sources set is_active=false where source_key=$1',[sourceKey]);
+  await assert.rejects(recover(),/WILMINK_SOURCE_UNAVAILABLE/);
+  await db.query('update catalog_external_sources set is_active=true where source_key=$1',[sourceKey]);
+  const recovery={restartPage:1,verifiedLastPage:130};
+  assert.deepEqual(await recover(),recovery);
+  assert.deepEqual(await recover(),recovery);
+  const receipt=(await db.query('select observation,state from catalog_brand_job_items where job_id=$1',[oldJob])).rows[0];
+  assert.deepEqual(receipt,{state:'reviewed',observation:{paginationRecovery:rangeProbe}});
+  assert.equal((await schedule()).page,1);
+  assert.equal((await schedule()).last_job_id,null);
+  assert.equal((await supportStatus(db,'Victor Reinz')).pages,0);
+
+  const first=await admitSupport(db);
+  assert(first);
+  const firstScan=async id=>(await db.query("select manifest->>'scan_id' scan from catalog_brand_jobs where id=$1",[id])).rows[0].scan;
+  assert.notEqual(await firstScan(first),await firstScan(oldJob));
+  await (await readySupport(db,first,{lastPage:2}))();
+  await due();
+  const second=await admitSupport(db);
+  assert(second);
+  assert.equal((await schedule()).page,2);
+  assert.equal(await firstScan(first),await firstScan(second));
+  await (await readySupport(db,second,{nextPage:null}))();
+  assert.equal((await supportStatus(db,'Victor Reinz')).pages,2);
+  assert(new Date((await schedule()).next_at).getTime()>Date.now()+6*24*60*60*1000);
+  assert.equal(await admitSupport(db),null);
+  assert.deepEqual((await db.query('select to_jsonb(p)b from catalog_products p order by p.id')).rows,productsBefore);
+  assert.deepEqual((await db.query('select * from price_guard')).rows,pricesBefore);
+  assert.equal((await db.query('select count(*)::int n from catalog_brand_item_applications')).rows[0].n,0);
  }finally{await db.close();}
 });
 

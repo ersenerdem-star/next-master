@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {runWilminkDiscovery} from '../../netlify/functions/_shared/catalog/wilmink-discovery-worker.mts';
+import {CatalogSourceDeferred} from '../../netlify/functions/_shared/catalog/source-request-budget.mts';
 
 const brand = 'Victor Reinz';
 const sourceKey = 'wilmink_victor_reinz_product_catalog';
@@ -46,7 +47,11 @@ const page = {
 };
 
 type Receipt = Record<string,unknown>;
-type Checkpoint = {page:typeof page;captured:Receipt[]};
+type Checkpoint = {
+ page?:typeof page;
+ captured?:Receipt[];
+ rangeProbe?:{outOfRange:Receipt;first?:Receipt;terminal?:Receipt};
+};
 type Invocation = {name:string;args:Record<string,unknown>};
 function mockWorkerDb(source = approvedSource, initialCheckpoint?: Checkpoint, scheduleJobId: string|null = job.id){
  let checkpoint = initialCheckpoint;
@@ -64,6 +69,14 @@ function mockWorkerDb(source = approvedSource, initialCheckpoint?: Checkpoint, s
      return {data:null};
     case 'complete_catalog_wilmink_support':
      return {data:{reviewed:(args.input_products as Receipt[]).length}};
+    case 'defer_catalog_brand_source_request':
+     return {data:true};
+    case 'complete_victor_reinz_wilmink_range_recovery':
+     assert.equal(checkpoint?.rangeProbe?.outOfRange.page,218);
+     assert.equal(checkpoint?.rangeProbe?.first?.page,1);
+     assert.equal(checkpoint?.rangeProbe?.terminal?.page,130);
+     assert.equal(checkpoint?.page,undefined);
+     return {data:{restartPage:1,verifiedLastPage:130}};
     default:
      return assert.fail('Unexpected write: '+name);
    }
@@ -166,7 +179,7 @@ test('Victor Reinz resumes the next saved product and retains unregistered sourc
  assert.deepEqual(await runWilminkDiscovery({...inputs,maxMs:0}),{status:'paused',captured:1});
  assert.deepEqual(urls,[first.url]);
  assert.equal(observed.calls.at(-1)?.args.input_end_status,'paused');
- const saved = observed.checkpoint()?.captured[0];
+ const saved = observed.checkpoint()?.captured?.[0];
  assert.equal(saved?.sourceUrl,first.url);
  assert.equal(saved?.sourceKey,sourceKey);
  assert.equal(saved?.brand,brand);
@@ -193,4 +206,78 @@ test('Victor Reinz resumes the next saved product and retains unregistered sourc
  assert.ok(observed.calls.every(({name})=>[
   'heartbeat_catalog_brand_job','checkpoint_catalog_brand_job','complete_catalog_wilmink_support',
  ].includes(name)));
+});
+
+const listingFixture=(displayed:number,last:number,products:boolean,links:number[]=[])=>[
+ `<link rel="canonical" href="${listingUrl}" />`,
+ `<div class="col-12 text-center p-2">Page ${displayed} of ${last}</div>`,
+ products?`<li class="noscript-product-item"><a href="${first.url}"><span class="product-brand">Reinz</span></a></li>`:'',
+ ...links.map(pageNumber=>`<a href="${listingUrl}?page=${pageNumber}">Page</a>`),
+].join('');
+const expiredUrl=listingUrl+'?page=218';
+const terminalUrl=listingUrl+'?page=130';
+const expiredJob={...job,manifest:{...job.manifest,page_url:expiredUrl}};
+
+test('Victor Reinz confirms a shorter topology and resumes the last validation after a permit wait',async()=>{
+ const observed=mockWorkerDb();
+ const urls:string[]=[];
+ let permitted=false;
+ const retryAt=new Date(Date.now()+60_000).toISOString();
+ const readHtml=async(url:string)=>{
+  urls.push(url);
+  if(url===expiredUrl)return listingFixture(130,130,false,[129]);
+  if(url===listingUrl)return listingFixture(1,130,true,[2,130]);
+  if(url===terminalUrl){
+   if(!permitted)throw new CatalogSourceDeferred(retryAt);
+   return listingFixture(130,130,true,[129]);
+  }
+  return assert.fail('Unexpected upstream URL: '+url);
+ };
+ const input={db:observed.db,organizationId:'org',job:expiredJob,readHtml};
+ assert.deepEqual(await runWilminkDiscovery(input),{
+  claimed:true,status:'paused',error:'CATALOG_SOURCE_BUDGET_WAIT',retryAt,
+ });
+ assert.deepEqual(urls,[expiredUrl,listingUrl,terminalUrl]);
+ assert.equal(observed.checkpoint()?.rangeProbe?.first?.lastPage,130);
+ assert.equal(observed.checkpoint()?.rangeProbe?.terminal,undefined);
+ assert.deepEqual(await runWilminkDiscovery({...input,readHtml:async url=>{
+  permitted=true;
+  return readHtml(url);
+ }}),{status:'reviewed',restartPage:1,verifiedLastPage:130});
+ assert.deepEqual(urls,[expiredUrl,listingUrl,terminalUrl,terminalUrl]);
+ assert.equal(observed.calls.at(-1)?.name,'complete_victor_reinz_wilmink_range_recovery');
+ assert.deepEqual(observed.lookups,[]);
+});
+
+test('Victor Reinz keeps the cursor when the purported shorter terminal page is empty',async()=>{
+ const observed=mockWorkerDb();
+ const urls:string[]=[];
+ const result=await runWilminkDiscovery({
+  db:observed.db,organizationId:'org',job:expiredJob,readHtml:async(url:string)=>{
+   urls.push(url);
+   if(url===expiredUrl)return listingFixture(130,130,false,[129]);
+   if(url===listingUrl)return listingFixture(1,130,true,[2,130]);
+   if(url===terminalUrl)return listingFixture(130,130,false,[129]);
+   return assert.fail('Unexpected upstream URL: '+url);
+  },
+ });
+ assert.deepEqual(result,{status:'failed',error:'WILMINK_BRAND_PAGE_EMPTY_OR_INVALID'});
+ assert.deepEqual(urls,[expiredUrl,listingUrl,terminalUrl]);
+ assert.equal(observed.calls.at(-1)?.args.input_end_status,'failed');
+ assert.equal(observed.checkpoint()?.rangeProbe?.terminal,undefined);
+ assert(!observed.calls.some(({name})=>name==='complete_victor_reinz_wilmink_range_recovery'));
+});
+
+test('Victor Reinz leaves in-range empty listings at their current cursor',async()=>{
+ const observed=mockWorkerDb();
+ const urls:string[]=[];
+ const result=await runWilminkDiscovery({
+  db:observed.db,organizationId:'org',job:expiredJob,readHtml:async(url:string)=>{
+   urls.push(url);
+   return listingFixture(218,300,false,[219,300]);
+  },
+ });
+ assert.deepEqual(result,{status:'failed',error:'WILMINK_BRAND_PAGE_EMPTY_OR_INVALID'});
+ assert.deepEqual(urls,[expiredUrl]);
+ assert.equal(observed.checkpoint()?.rangeProbe,undefined);
 });

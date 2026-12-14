@@ -53,6 +53,8 @@ export function ZfCatalogEngine({brand,defaultCode='',onClose,onPublished,engine
  const explain=(value:string)=>{
   if(victorWilmink&&value==='CATALOG_PRODUCT_NOT_REGISTERED')return tr?'Yeni ürün adayı · Wilmink kimliği doğrulandı.':'New product candidate · Wilmink identity verified.';
   if(victorWilmink&&/SOURCE_UNAVAILABLE|SCHEDULE_UNAVAILABLE|SCHEDULED_REVIEW_ONLY/.test(value))return tr?'Otomatik taramanın kaynak ayarını kontrol edin.':'Check the automatic discovery source settings.';
+  if(victorWilmink&&value==='WILMINK_BRAND_PAGE_EMPTY_OR_INVALID')return tr?'Wilmink marka sayfasından geçerli ürün listesi alınamadı.':'The Wilmink brand page did not return a valid product list.';
+  if(victorWilmink&&/WILMINK_BRAND_PAGE_(NEXT_MISSING|RANGE_UNCONFIRMED)/.test(value))return tr?'Wilmink sayfa aralığı doğrulanamadı. Son konum saklandı.':'The Wilmink page range could not be confirmed. The current position was retained.';
   if(victorWilmink&&/BUDGET_WAIT|HTTP_429/.test(value))return tr?'Wilmink istek kotası bekleniyor.':'Waiting for the Wilmink request budget.';
   if(victorWilmink&&/HTTP|Timeout|fetch|Abort/i.test(value))return tr?'Wilmink kaynağı geçici olarak okunamadı.':'The Wilmink source is temporarily unavailable.';
   if(victor&&value==='CATALOG_SOURCE_BUDGET_WAIT')return tr?'Spareto istek kotası bekleniyor. Motor otomatik devam edecek.':'Waiting for the Spareto request budget. The review resumes automatically.';
@@ -95,6 +97,10 @@ export function ZfCatalogEngine({brand,defaultCode='',onClose,onPublished,engine
  useEffect(()=>{dialog.current?.showModal();return()=>dialog.current?.close();},[]);
  useEffect(()=>{let active=true;const poll=()=>{if(active)void load();};poll();const timer=setInterval(poll,scheduledReview?15000:5000);return()=>{active=false;clearInterval(timer);};},[load,scheduledReview]);
  const wilmink=victorWilmink||generic&&Boolean(data?.capability?.family.startsWith('wilmink_'));
+ const victorDiscovery=victorWilmink?data?.discovery:null;
+ const victorRetrying=Boolean(victorDiscovery&&(victorDiscovery.lastJobStatus==='paused'||(victorDiscovery.lastJobStatus==='failed'&&victorDiscovery.nextAt)));
+ const victorPassFinished=Boolean(victorDiscovery?.lastJobStatus==='reviewed'&&victorDiscovery.lastPage
+  &&victorDiscovery.currentPage===victorDiscovery.lastPage&&victorDiscovery.pages===victorDiscovery.lastPage);
  const automatic=wilmink&&data?.capability?.automaticApply===true;
  const discover=async()=>{setBusy(true);setError('');try{await actOnBrandEngineJob(brand,{action:'discover',requestId:crypto.randomUUID(),urls:urls.split(/\s+/).filter(Boolean)},sourceKey);setNotice(tr?'Wilmink taraması sıraya alındı; arka planda devam edecek.':'Wilmink discovery queued; it continues in the background.');await load();}catch(e){setError(e instanceof Error?e.message:'WILMINK_DISCOVERY_FAILED');}finally{setBusy(false);}};
  const job=data?.jobs.find(j=>j.id===jobId);
@@ -140,15 +146,14 @@ export function ZfCatalogEngine({brand,defaultCode='',onClose,onPublished,engine
    <strong>{tr?'Otomatik Wilmink taraması':'Automatic Wilmink discovery'}</strong>
    <p>{tr?'Marka sayfaları sırayla işlenir. Yeni ürün adayları ve eşleşen kayıtlar incelemeye kaydedilir.':'Brand pages are processed in order. New product candidates and matches are saved for review.'}</p>
    {data?.discovery?<>
-    <p role="status">{data.discovery.lastJobStatus==='paused'?<>
-     {tr?'Otomatik yeniden deneme bekleniyor':'Waiting for automatic retry'}
-     {data.discovery.nextAt?` · ${new Date(data.discovery.nextAt).toLocaleString(locale)}`:''}
-    </>:
+    <p role="status">{victorRetrying?(tr?'Otomatik yeniden deneme bekleniyor':'Waiting for automatic retry'):
+     data.discovery.lastJobStatus==='failed'?(tr?'Kaynak kontrolü gerekli':'Source check required'):
      data.discovery.lastJobStatus==='queued'?(tr?'Sırada':'Queued'):
-     data.discovery.active?(tr?'Arka plan taraması sürüyor':'Background discovery in progress'):
-     data.discovery.nextAt?`${tr?'Sonraki planlı kontrol':'Next scheduled check'} · ${new Date(data.discovery.nextAt).toLocaleString(locale)}`:
-     data.discovery.failed?(tr?'Kaynak kontrolü gerekli':'Source check required'):
+     data.discovery.lastJobStatus==='running'||data.discovery.active?(tr?'Arka plan taraması sürüyor':'Background discovery in progress'):
+     victorPassFinished?(tr?'Wilmink turu tamamlandı':'Wilmink pass finished'):
+     data.discovery.lastJobStatus==='reviewed'?(tr?'Son sayfa işlendi':'Latest page processed'):
      data.discovery.scheduleEnabled?(tr?'Tarama sıraya alınacak':'Discovery will be queued'):(tr?'Otomatik tarama kapalı':'Automatic discovery is off')}</p>
+    {data.discovery.nextAt?<p>{victorRetrying?(tr?'Yeniden deneme zamanı':'Retry time'):(tr?'Sonraki planlı kontrol':'Next scheduled check')} · {new Date(data.discovery.nextAt).toLocaleString(locale)}</p>:null}
     <dl>
      <div><dt>{tr?'Tamamlanan sayfa':'Pages finished'}</dt><dd>{data.discovery.pages} / {data.discovery.lastPage??'—'}</dd></div>
      <div><dt>{tr?'Son işin sayfası':'Latest job page'}</dt><dd>{data.discovery.currentPage??'—'}</dd></div>

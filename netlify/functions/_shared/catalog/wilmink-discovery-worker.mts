@@ -1,9 +1,11 @@
 import {createHash} from 'node:crypto';
 import {WILMINK_SUPPORT_SCAN,wilminkSource} from './wilmink-sources.mjs';
 import {catalogRowFailure} from './catalog-row-failures.mjs';
-import {WILMINK_SCAN,parseWilminkBrandPage,parseWilminkProduct,readWilminkHtml,wilminkReview} from './wilmink-kolbenschmidt.mjs';
+import {WILMINK_SCAN,parseWilminkBrandPage,parseWilminkProduct,readVictorReinzPageRange,readWilminkHtml,wilminkReview} from './wilmink-kolbenschmidt.mjs';
 import {budgetedCatalogFetch,CatalogSourceDeferred,deferCatalogSourceJob} from './source-request-budget.mts';
 import {exactCatalogCode} from './supplier-enrichment-plan.mjs';
+
+const rangeProbeLifetimeMs=30*60*1000;
 
 export async function runWilminkDiscovery({db,organizationId,job,maxMs=210000,readHtml=readWilminkHtml}:any){
  const support=job.manifest.adapter===WILMINK_SUPPORT_SCAN,config=wilminkSource(support?job.manifest.brand:'Kolbenschmidt');
@@ -49,7 +51,57 @@ export async function runWilminkDiscovery({db,organizationId,job,maxMs=210000,re
   // Older workers shortened the saved receipt when the same WG article had
   // multiple URLs. Restart only this page if its ordered receipt is damaged.
   if(checkpoint.page&&(!Array.isArray(checkpoint.page.urls)||!Array.isArray(checkpoint.captured)||checkpoint.captured.length>checkpoint.page.urls.length||checkpoint.captured.some((v:any,i:number)=>v.sourceUrl!==checkpoint.page.urls[i]))){checkpoint={};await save();}
-  if(!checkpoint.page){const page=job.manifest.urls?{pageUrl:null,page:null,pageFingerprint:createHash('sha256').update(JSON.stringify(job.manifest.urls)).digest('hex'),urls:job.manifest.urls,nextUrl:null,lastPage:null}:parseWilminkBrandPage(await read(job.manifest.page_url),job.manifest.page_url,config.brand);checkpoint={page,captured:[]};await save();}
+  if(!checkpoint.page){
+   if(job.manifest.urls){
+    checkpoint={page:{pageUrl:null,page:null,pageFingerprint:createHash('sha256').update(JSON.stringify(job.manifest.urls)).digest('hex'),urls:job.manifest.urls,nextUrl:null,lastPage:null},captured:[]};
+   }else{
+    const pageUrl=job.manifest.page_url;
+    let probe=victorReinz?checkpoint.rangeProbe:undefined;
+    const elapsed=Date.now()-Date.parse(probe?.checkedAt);
+    if(probe?.outOfRange?.pageUrl!==pageUrl||!(elapsed>=0&&elapsed<rangeProbeLifetimeMs))probe=undefined;
+    if(!probe){
+     const html=await read(pageUrl);
+     try{
+      checkpoint={page:parseWilminkBrandPage(html,pageUrl,config.brand),captured:[]};
+     }catch(error){
+      if(!victorReinz||pageUrl===config.pageUrl||!(error instanceof Error)||error.message!=='WILMINK_BRAND_PAGE_EMPTY_OR_INVALID')throw error;
+      const outOfRange=readVictorReinzPageRange(html,pageUrl);
+      if(outOfRange.hasProductCards||outOfRange.displayedPage!==outOfRange.lastPage||outOfRange.page<=outOfRange.lastPage)throw error;
+      probe={checkedAt:new Date().toISOString(),outOfRange};
+     }
+    }
+    if(probe){
+     // An empty response alone never advances the cursor. Confirm the new
+     // range with real products at both ends, preserving work on a budget wait.
+     const lastPage=probe.outOfRange.lastPage;
+     const readBoundary=async(url:string,page:number)=>{
+      await rpc('heartbeat_catalog_brand_job',scope);
+      const html=await read(url).catch(error=>{
+       if(error instanceof Error&&error.message==='WILMINK_HTTP_404')throw Error('WILMINK_BRAND_PAGE_RANGE_UNCONFIRMED');
+       throw error;
+      });
+      const range=readVictorReinzPageRange(html,url);
+      const listing=parseWilminkBrandPage(html,url,config.brand);
+      if(range.displayedPage!==page||range.lastPage!==lastPage||!range.hasProductCards||
+       listing.lastPage!==lastPage||listing.nextUrl!==(page<lastPage?config.pageUrl+'?page=2':null)){
+       throw Error('WILMINK_BRAND_PAGE_RANGE_UNCONFIRMED');
+      }
+      return {...range,nextUrl:listing.nextUrl};
+     };
+     if(!probe.first){
+      checkpoint={rangeProbe:probe};
+      await save();
+      probe.first=await readBoundary(config.pageUrl,1);
+      await save();
+     }
+     probe.terminal=lastPage===1?probe.first:await readBoundary(config.pageUrl+'?page='+lastPage,lastPage);
+     await save();
+     const result=await rpc('complete_victor_reinz_wilmink_range_recovery',scope);
+     return {status:'reviewed',...result};
+    }
+   }
+   await save();
+  }
   for(let n=checkpoint.captured.length;n<checkpoint.page.urls.length;n++){
    await rpc('heartbeat_catalog_brand_job',scope);const url=checkpoint.page.urls[n];
    try{

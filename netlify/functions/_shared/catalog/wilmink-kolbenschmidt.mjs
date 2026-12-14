@@ -14,6 +14,7 @@ const decode=s=>String(s??'').replace(/&#(x[0-9a-f]+|\d+);/gi,(_,n)=>{const v=n[
 const text=s=>decode(String(s??'').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi,'').replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
 const attr=(s,key)=>decode(s.match(new RegExp('\\b'+key+'=["\']([^"\']*)["\']','i'))?.[1]||'');
 const uniq=a=>[...new Set(a.filter(Boolean))];
+const brandPageCards=/<li\b[^>]*class=["'][^"']*\bnoscript-product-item\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
 function section(html,id){const a=html.search(new RegExp('\\bid=["\']'+id+'["\']'));if(a<0)return '';const tail=html.slice(a),end=tail.slice(1).search(/<div\b[^>]*class=["'][^"']*\btab-pane\b/i);return end<0?tail:tail.slice(0,end+1);}
 export function wilminkProductUrl(value){const u=new URL(value,origin);if(u.origin!==origin||u.username||u.password||u.search||u.hash||!/^\/en\/[a-z0-9-]+\/wg\d+$/i.test(u.pathname))throw Error('WILMINK_PRODUCT_URL_INVALID');return u.href;}
 export function wilminkPageUrl(value,brand='Kolbenschmidt'){
@@ -28,7 +29,7 @@ export function parseWilminkBrandPage(html,url,expectedBrand='Kolbenschmidt'){
  url=wilminkPageUrl(url,expectedBrand);
  if(typeof html!=='string'||Buffer.byteLength(html)>maxResponseBytes)throw Error('WILMINK_RESPONSE_TOO_LARGE');
  const labels=brandLabels(expectedBrand);
- const entries=[...html.matchAll(/<li\b[^>]*class=["'][^"']*\bnoscript-product-item\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi)].map(([,card])=>{
+ const entries=[...html.matchAll(brandPageCards)].map(([,card])=>{
   const link=card.match(/<a\b[^>]*>/i)?.[0]||'';
   const brand=text(card.match(/<span\b[^>]*class=["']product-brand["'][^>]*>([\s\S]*?)<\/span>/i)?.[1]);
   return labels.includes(brand)?wilminkProductUrl(attr(link,'href')):null;
@@ -46,6 +47,23 @@ export function parseWilminkBrandPage(html,url,expectedBrand='Kolbenschmidt'){
  const lastPage=Math.max(page,...links.map(pageNumber));
  if(victorReinz&&lastPage>page&&!nextUrl)throw Error('WILMINK_BRAND_PAGE_NEXT_MISSING');
  return {pageUrl:url,page,pageFingerprint:hash(html),urls,nextUrl,lastPage};
+}
+export function readVictorReinzPageRange(html,value){
+ const brand='Victor Reinz';
+ const pageUrl=wilminkPageUrl(value,brand);
+ if(typeof html!=='string'||Buffer.byteLength(html)>maxResponseBytes)throw Error('WILMINK_RESPONSE_TOO_LARGE');
+ const canonicalLinks=[...html.matchAll(/<link\b[^>]*>/gi)]
+  .map(([link])=>attr(link,'rel').toLowerCase()==='canonical'?attr(link,'href'):null)
+  .filter(Boolean);
+ const labels=uniq([...html.matchAll(/>\s*Page\s+([1-9]\d{0,3})\s+of\s+([1-9]\d{0,3})\s*<\/(?:div|span)>/gi)]
+  .map(([,current,last])=>current+':'+last));
+ if(canonicalLinks.length!==1||canonicalLinks[0]!==wilminkSource(brand).pageUrl||labels.length!==1){
+  throw Error('WILMINK_BRAND_PAGE_RANGE_UNCONFIRMED');
+ }
+ const [displayedPage,lastPage]=labels[0].split(':').map(Number);
+ const page=Number(new URL(pageUrl).searchParams.get('page')||1);
+ const hasProductCards=html.matchAll(brandPageCards).next().done===false;
+ return {pageUrl,page,displayedPage,lastPage,pageFingerprint:hash(html),hasProductCards};
 }
 export function parseWilminkProduct(html,{sourceUrl,expectedCode,expectedBrand='Kolbenschmidt'}={}){
  const victorReinz=expectedBrand==='Victor Reinz';
