@@ -25,6 +25,7 @@ import { PageHeader, PageShell } from "../../presentation/components/common/Visu
 import { useActionFeedback } from "../../presentation/components/common/ActionFeedback";
 import { SupplierReleaseReviewPanel } from "./SupplierReleaseReviewPanel";
 import { SupplierLegacyHistory } from "./SupplierLegacyHistory";
+import { DailySupplierNotices } from "./DailySupplierNotices";
 
 export function OperationsStatusPage({onOpenSupplierPrices}:{onOpenSupplierPrices?:()=>void}={}) {
   const actionFeedback = useActionFeedback();
@@ -330,6 +331,7 @@ export function OperationsStatusPage({onOpenSupplierPrices}:{onOpenSupplierPrice
   return (
       <PageShell className="operations-status-page">
       <PageHeader title={t("dashboard.operationsStatus.title")} subtitle={t("reports.statusCenterSubtitle")} />
+      <DailySupplierNotices locale={locale} />
       {releaseReviewEnabled ? <>
         {onOpenSupplierPrices ? <Button variant="secondary" onClick={onOpenSupplierPrices}>{locale === "tr" ? "Tedarikçi Fiyatları" : "Supplier Prices"}</Button> : null}
         <div className="toolbar toolbar--wrap">

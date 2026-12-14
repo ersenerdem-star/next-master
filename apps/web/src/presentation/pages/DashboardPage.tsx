@@ -1,5 +1,6 @@
 import {InterfaceText,useInterfaceText} from "../../i18n/InterfaceText";
 import {SupplierReleaseReviewPanel} from "../../modules/admin/SupplierReleaseReviewPanel";
+import { DailySupplierNotices } from "../../modules/admin/DailySupplierNotices";
 import { useEffect, useRef, useState } from "react";
 import {
   fetchCustomerOpsDashboardSnapshot,
@@ -211,6 +212,7 @@ export function DashboardPage({ role = "", onOpenSalesOrder, onOpenInventoryTab,
   return (
     <PageShell className="dashboard dashboard-page">
       <PageHeader title={t("dashboard.overview.title")} subtitle={t("dashboard.overview.subtitle")} />
+      {["admin", "superadmin"].includes(role) ? <DailySupplierNotices locale={locale} /> : null}
 
       <section className="dashboard-command-hero" aria-label={ui("Operations workspace")}>
         <div className="dashboard-command-hero__copy">
