@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import unzipper from 'unzipper';
@@ -14,6 +13,7 @@ import { prepareLeyoWorkbook } from './leyo-price-workbook.mjs';
 import { normalizeRomanyCode } from './romany-brand-code.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { prepareRomanyImpact } from './romany-price-impact.mjs';
+import { runDailySupplierSource } from './supplier-daily-source.mjs';
 
 const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
@@ -67,7 +67,6 @@ const sources = new Map([
 ]);
 const maxArchive = 350_000_000;
 const maxWorkbook = 40_000_000;
-const pollInterval = 6 * 60 * 60_000;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const shaPattern = /^[0-9a-f]{64}$/;
 const byBytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -346,15 +345,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const controller = new AbortController();
   process.once('SIGTERM', () => controller.abort());
   process.once('SIGINT', () => controller.abort());
-  do {
-    try {
-      await collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), controller.signal);
-    } catch (error) {
-      if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) });
-    }
-    if (process.argv.includes('--once') || controller.signal.aborted) break;
-    await delay(pollInterval, undefined, { signal: controller.signal }).catch(error => {
-      if (!controller.signal.aborted) throw error;
-    });
-  } while (!controller.signal.aborted);
+  const scan = () => collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), controller.signal);
+  if (process.argv.includes('--once')) {
+    try { await scan(); }
+    catch (error) { if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) }); }
+  } else await runDailySupplierSource({ supplier: 'Leyo', env, signal: controller.signal, scan });
 }

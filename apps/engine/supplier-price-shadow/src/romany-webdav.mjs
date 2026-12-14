@@ -4,12 +4,12 @@ import { mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile } from 'node:fs
 import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { romanyBatchSupplier, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { discoverRomanyFolderSources } from './romany-folder.mjs';
+import { runDailySupplierSource } from './supplier-daily-source.mjs';
 
 const sources = [
   { slug: 'nissens', brand: 'Nissens', name: 'NISSENS_2026.xlsx' },
@@ -197,18 +197,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const config = romanySourceConfig(process.env);
     const stageReview = romanyStagingReview(process.env);
-    const expandedWatch = process.argv.includes('--watch') && romanyExpandedStagingWatch(config, process.env);
-    do {
+    const watch = process.argv.includes('--watch');
+    const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env);
+    const scan = async () => {
       const results = await collectRomanySources(config, { signal: controller.signal });
       console.log(JSON.stringify({ stage: 'romany-download', results, published: false }));
       if (stageReview) await stageReview(config.directory, controller.signal);
       if (expandedWatch) await expandedWatch(controller.signal);
-      if (!process.argv.includes('--watch')) {
-        process.exitCode = Number(results.some(result => result.status === 'needs_attention'));
-        break;
-      }
-      await delay(30 * 60_000, undefined, { signal: controller.signal });
-    } while (!controller.signal.aborted);
+      return results;
+    };
+    if (watch) await runDailySupplierSource({ supplier: 'Romany', env: process.env, signal: controller.signal, scan });
+    else process.exitCode = Number((await scan()).some(result => result.status === 'needs_attention'));
   } catch (error) {
     if (!controller.signal.aborted) {
       console.error(error.message);
