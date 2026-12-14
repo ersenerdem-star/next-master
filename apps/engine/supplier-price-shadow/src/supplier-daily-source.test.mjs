@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { nextSupplierWake, runDailySupplierSource } from './supplier-daily-source.mjs';
+
+test('Render ships the scheduler imported by both source watchers', () => {
+  const allowlist = readFileSync(new URL('../.dockerignore', import.meta.url), 'utf8').split(/\r?\n/);
+  for (const entry of ['romany-webdav.mjs', 'leyo-price-watch.mjs', 'supplier-daily-source.mjs']) {
+    assert.ok(allowlist.includes('!src/' + entry), entry);
+  }
+});
 
 test('source watch wakes at midnight and 07:00 Dubai time', () => {
   assert.equal(nextSupplierWake(Date.parse('2026-12-14T19:59:00Z')), 60_000);
