@@ -336,7 +336,7 @@ test('recurring support excludes unauthorized listings and admits one brand unti
 test('Victor Reinz retries a stale cursor, seals valid range evidence and starts a fresh scan without writing products',async()=>{
  const db=await setupRecurring({support:true});
  try{
-  for(const file of ['20261210103213_victor_reinz_wilmink_recurring_review.sql','20261214104412_victor_reinz_wilmink_page_range_recovery.sql']){
+  for(const file of ['20261210103213_victor_reinz_wilmink_recurring_review.sql','20261214104827_victor_reinz_wilmink_page_range_recovery.sql']){
    await db.exec(readFileSync(new URL('../../supabase/migrations/'+file,import.meta.url),'utf8'));
   }
   const brandId=crypto.randomUUID();
