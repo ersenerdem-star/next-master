@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
-import { romanyBatchSupplier, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { romanyBatchSupplier, romanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { discoverRomanyFolderSources } from './romany-folder.mjs';
 import { runDailySupplierSource } from './supplier-daily-source.mjs';
 
@@ -171,20 +171,40 @@ export function romanyExpandedStagingWatch(config, env, {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1' || env.SUPABASE_URL !== 'https://kaxsqafdevabkxofwdod.supabase.co' ||
       env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') return null;
   const batch = { ...config, directory: join(config.directory, 'brand-review-batch') };
-  const targets = new Map(watchedRomanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
-  const review = reviewFactory({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
-    ROMANY_LIVE_BASELINE_ENABLED: '1' }, fetchSource, { reviewTargets: targets, verifyIdentity: true, retryArchived: true });
   return async signal => {
     let discovered = [];
     try {
-      discovered = await discoverRomanyFolderSources(batch, watchedRomanyBrandRecipes, signal, fetchSource);
+      discovered = await discoverRomanyFolderSources(batch, romanyBrandRecipes, signal, fetchSource, true);
     } catch (error) {
       const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
       console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
     }
     const results = await collectRomanySources(batch, { fetchFile: fetchSource, prepare, signal, sourceList: discovered });
+    const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
+    for (const source of discovered.filter(source => source.profile?.discoverColumns)) {
+      const receipt = await priorReceipt(join(batch.directory, source.slug, 'latest.json'));
+      if (!receipt?.sha256) continue;
+      try {
+        const key = env.SUPABASE_SERVICE_ROLE_KEY;
+        const response = await fetchSource(env.SUPABASE_URL + '/rest/v1/rpc/ensure_romany_folder_staging_brand', {
+          method: 'POST', redirect: 'error',
+          headers: { apikey: key, 'content-type': 'application/json',
+            ...(key.startsWith('sb_secret_') ? {} : { Authorization: 'Bearer ' + key }) },
+          body: JSON.stringify({ input_name: source.brand }), signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        });
+        if (!response.ok) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
+        const brand = await response.json();
+        if (!/^[a-f0-9-]{36}$/.test(brand?.id ?? '')) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
+        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier });
+      } catch {
+        console.log(JSON.stringify({ stage: 'romany-expanded-download', brand: source.brand, status: 'needs_attention',
+          error: 'ROMANY_FOLDER_STAGING_BRAND_REQUIRED', published: false }));
+      }
+    }
     console.log(JSON.stringify({ stage: 'romany-expanded-download', configuredBrands: targets.size, foundBrands: discovered.length,
       results: results.map(({ brand, status, error, candidateRows }) => ({ brand, status, error, candidateRows })), published: false }));
+    const review = reviewFactory({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
+      ROMANY_LIVE_BASELINE_ENABLED: '1' }, fetchSource, { reviewTargets: targets, verifyIdentity: true, retryArchived: true });
     await review(batch.directory, signal);
     return results;
   };

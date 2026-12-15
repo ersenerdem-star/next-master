@@ -69,11 +69,12 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         if (values.every(value => value == null || String(value).trim() === '')) continue;
         if (!columns) {
           const headers = values.map(value => String(value ?? '').trim().toUpperCase()).map(value => value === 'COD' ? 'CODE' : value);
-          const expected = profile?.headers ?? ['CODE', 'PRICE_EUR'];
+          const optional = profile?.discoverColumns ? ['MOQ','BRAND'] : [];
+          const expected = profile?.headers ?? ['CODE', 'PRICE_EUR', ...optional.filter(header => headers.includes(header))];
           if (expected.some(header => headers.filter(value => value === header).length !== 1) ||
               headers.filter(Boolean).length !== expected.length) throw Error(`ROMANY_UNRECOGNIZED_HEADER:${worksheet.name}`);
           columns = { code: headers.indexOf(profile?.code ?? 'CODE'), price: headers.indexOf(profile?.price ?? 'PRICE_EUR'),
-            moq: headers.indexOf(profile?.moq), brand: headers.indexOf(profile?.brand ?? 'BRAND'), mapped: new Set(expected.map(value => headers.indexOf(value))) };
+            moq: headers.indexOf(profile?.moq ?? (profile?.discoverColumns ? 'MOQ' : undefined)), brand: headers.indexOf(profile?.brand ?? 'BRAND'), mapped: new Set(expected.map(value => headers.indexOf(value))) };
           continue;
         }
         if (values.some((value, index) => !columns.mapped.has(index) &&
@@ -84,6 +85,10 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           const label = String(values[columns.brand] ?? '').trim().toUpperCase();
           if (!profile.allowedBrands.includes(label)) throw Error(`ROMANY_UNEXPECTED_BRAND:${worksheet.name}:${row.number}`);
           if (!profile.brandValues.includes(label)) continue;
+        }
+        if (profile?.discoverColumns && columns.brand >= 0) {
+          const key = value => String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (key(values[columns.brand]) !== key(brand)) throw Error('ROMANY_FOLDER_BRAND_MISMATCH');
         }
         const rawCode = values[columns.code];
         if (typeof rawCode !== 'string' && !Number.isSafeInteger(rawCode)) {
@@ -130,12 +135,13 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       select product_code,sheet,source_row,excluded_reason from observations where excluded_reason is not null order by rowid`).iterate());
     // The verified intake binds the brand and source date once on the upload
     // session. Keeping them in the receipt also keeps large candidates compact.
-    await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR', ...(profile?.moq ? ['MOQ'] : [])], db.prepare(`
+    const hasMoq = Boolean(profile?.moq || (profile?.discoverColumns && db.prepare('select 1 from observations where moq is not null limit 1').get()));
+    await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR', ...(hasMoq ? ['MOQ'] : [])], db.prepare(`
       select (select o.product_code from observations o where o.code=g.code and o.cents is not null order by o.rowid limit 1),
-        printf('%d.%02d',g.cents/100,g.cents%100) as price ${profile?.moq ? ', moq' : ''}
+        printf('%d.%02d',g.cents/100,g.cents%100) as price ${hasMoq ? ', moq' : ''}
       from grouped g where price_count=1 order by code`).iterate());
     const requiresReview = counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
-    return { brand, sourceDate, worksheets, ...counts, requiresReview };
+    return { brand, sourceDate, worksheets, ...counts, requiresReview, ...(profile?.discoverColumns ? { hasMoq } : {}) };
   } finally {
     db?.close();
     if (scratch) await rm(scratch, { recursive: true, force: true });

@@ -11,7 +11,7 @@ import { normalizeRomanyCode } from './romany-brand-code.mjs';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
 const bucket = 'supplier-release-review';
 const sources = ['nissens', 'vag', 'mercedes'];
-const versionFormat = /^(?:p-[\da-f-]{36}|l-\d{4}-\d{2}-\d{2}-\d+-\d+)$/;
+const versionFormat = /^(?:p-[\da-f-]{36}|l-\d{4}-\d{2}-\d{2}-\d+-\d+|f-\d{4}-\d{2}-\d{2})$/;
 const dateFormat = /^\d{4}-\d{2}-\d{2}$/;
 export const baselineObject = (slug, version) => `baselines/live/${slug}/${version}.tsv.gz`;
 const manifestObject = slug => `baselines/live/${slug}/manifest.json`;
@@ -20,8 +20,9 @@ const storagePath = (object, authenticated = false) =>
 
 function validManifest(value) {
   return value && versionFormat.test(value.version) && dateFormat.test(value.date) &&
-    (value.kind === 'published' ? value.version.startsWith('p-') : value.kind === 'legacy' && value.version.startsWith('l-')) &&
-    Number.isSafeInteger(value.rowCount) && value.rowCount > 0;
+    (value.kind === 'published' ? value.version.startsWith('p-') :
+      value.kind === 'legacy' ? value.version.startsWith('l-') : value.kind === 'first' && value.version.startsWith('f-') && value.rowCount === 0) &&
+    Number.isSafeInteger(value.rowCount) && value.rowCount >= 0;
 }
 
 

@@ -116,14 +116,15 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     const dir = await mkdtemp(join(tmpdir(), 'romany-identity-check-'));
     try {
       const { summary } = await calculateImpact({ slug, path, receipt, manifest, dir, signal });
-      if (firstList && sourceName === 'Leyo' && manifest.kind === 'first' && manifest.rowCount === 0 &&
-          summary.added_count === receipt.candidateRows) return;
+      if ((sourceName === 'Romany' || firstList && sourceName === 'Leyo') && manifest.rowCount === 0 &&
+          summary.added_count === receipt.candidateRows) return summary;
       const matched = manifest.rowCount - summary.removed_count;
       if (matched < Math.ceil(manifest.rowCount / 2) || matched < Math.ceil(receipt.candidateRows / 2)) {
         console.log(JSON.stringify({ stage: 'romany-identity', brand: slug, matched, baselineRows: manifest.rowCount,
           candidateRows: receipt.candidateRows, published: false }));
         throw Error('ROMANY_REVIEW_BRAND_IDENTITY_UNCONFIRMED');
       }
+      return summary;
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -136,8 +137,10 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     if (!receipt || receipt.brand !== target.name || receipt.sha256 !== fileSha) return;
     const previous = await readJson(reviewFile);
     const confirmedFullList = confirmedFullLists.has(fileSha) && !receipt.requiresReview;
-    const reconsider = previous?.status === 'held_for_source_review' &&
-      (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList));
+    const manifest = baselines?.get(slug);
+    const reconsider = (previous?.status === 'held_for_source_review' &&
+      (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList))) ||
+      (previous?.status === 'unchanged_against_romany' && manifest && previous.baselineVersion !== manifest.version);
     if (previous && !reconsider) return;
     const known = previouslyReviewed.get(fileSha);
     let review;
@@ -148,49 +151,54 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     } else if (!confirmedFullList && !automaticImpact) {
       review = { status: 'held_for_source_review', reason: 'full_list_unconfirmed', published: false };
     } else {
-      const manifest = baselines?.get(slug);
       if (syncBaselines && !manifest) throw Error('ROMANY_REVIEW_BASELINE_NOT_CURRENT');
       const path = join(snapshot, 'review', 'candidate.csv');
-      if (verifyIdentity) await requireMatchingBaseline({ slug, path, receipt, manifest, signal });
-      const file = await openAsBlob(path, { type: 'text/csv' });
-      // Large candidates are retained for explicit review instead of retrying impossible uploads.
-      if (file.size > 50_000_000) throw Error('ROMANY_REVIEW_FILE_LIMIT');
-      const checksum = await hashFile(path);
-      const session = await rpc('start_supplier_price_verified_upload_session', {
-        input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
-        input_file_name: `${sourceName}-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
-        input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
-          ? `${sourceName.toLowerCase()}-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
-        input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
-      }, signal);
-      if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
-          !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
-      const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
-      const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
-      const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
-      if (!upload.ok) {
-        const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
-        if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
-          throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
+      const impact = verifyIdentity ? await requireMatchingBaseline({ slug, path, receipt, manifest, signal }) : null;
+      const unchanged = slug.startsWith('folder-') && impact && !receipt.hasMoq && !receipt.requiresReview &&
+        ![impact.added_count, impact.removed_count, impact.increased_count, impact.decreased_count].some(Boolean);
+      if (unchanged) {
+        review = { status: 'unchanged_against_romany', baselineVersion: manifest.version, published: false };
+      } else {
+        const file = await openAsBlob(path, { type: 'text/csv' });
+        // Large candidates are retained for explicit review instead of retrying impossible uploads.
+        if (file.size > 50_000_000) throw Error('ROMANY_REVIEW_FILE_LIMIT');
+        const checksum = await hashFile(path);
+        const session = await rpc('start_supplier_price_verified_upload_session', {
+          input_organization_id: org, input_actor_id: actor, input_supplier_id: target.supplier, input_brand_id: target.brand,
+          input_file_name: `${sourceName}-${target.name}-${receipt.sourceDate}.csv`, input_content_type: 'text/csv', input_total_bytes: file.size,
+          input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
+            ? `${sourceName.toLowerCase()}-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
+          input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
+        }, signal);
+        if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
+            !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
+        const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
+        const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
+        const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
+        if (!upload.ok) {
+          const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
+          if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
+            throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
+          }
         }
+        if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
+        const link = await request('/auth/v1/admin/generate_link', {
+          body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
+        });
+        if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
+        const { hashed_token: tokenHash } = await link.json();
+        const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
+        if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
+        const { access_token: token } = await auth.json();
+        const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+        if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
+        const queued = await rpc('request_supplier_price_upload_verification', {
+          input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
+          input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
+        }, signal);
+        if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
+        review = { status: queued.status, releaseId: session.release_id, published: false };
       }
-      if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
-      const link = await request('/auth/v1/admin/generate_link', {
-        body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
-      });
-      if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
-      const { hashed_token: tokenHash } = await link.json();
-      const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
-      if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
-      const { access_token: token } = await auth.json();
-      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-      if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
-      const queued = await rpc('request_supplier_price_upload_verification', {
-        input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
-        input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
-      }, signal);
-      if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
-      review = { status: queued.status, releaseId: session.release_id, published: false };
     }
     if (reconsider) {
       const updatedReview = join(snapshot, 'staging-review.pending.json');
@@ -219,7 +227,7 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
         const current = await readJson(join(root, 'latest.json'));
         if (!sha.test(current?.sha256 ?? '')) continue;
         const snapshots = new Set([current.sha256]);
-        if (retryArchived) {
+        if (retryArchived && !slug.startsWith('folder-')) {
           for (const entry of await readdir(root, { withFileTypes: true })) {
             if (entry.isDirectory() && sha.test(entry.name)) snapshots.add(entry.name);
           }

@@ -4,7 +4,7 @@ const dav = 'DAV:';
 const maxListingBytes = 2 * 1024 * 1024;
 const properties = '<d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>';
 
-export function selectRomanyFolderSources(xml, collection, recipes) {
+export function selectRomanyFolderSources(xml, collection, recipes, includeAdditional = false) {
   const parser = new SaxesParser({ xmlns: true });
   const documents = new Map();
   let entry;
@@ -43,7 +43,8 @@ export function selectRomanyFolderSources(xml, collection, recipes) {
   parser.write(xml).close();
 
   const files = [...documents];
-  return recipes.flatMap(([slug, brand, expected, , profile]) => {
+  const handled = new Set();
+  const known = recipes.flatMap(([slug, brand, expected, , profile]) => {
     const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     // Recognize annual variants of verified filenames. Do not match promo
     // suffixes, additional directories, or filenames for other layouts.
@@ -51,14 +52,37 @@ export function selectRomanyFolderSources(xml, collection, recipes) {
     const filename = expected.endsWith(annual) ? escape(expected.slice(0, -annual.length)) + '20[0-9]{2}\\.xlsx' : escape(expected);
     const pattern = new RegExp('^' + filename + '$', 'i');
     const candidates = files.filter(([name]) => pattern.test(name));
+    for (const [name] of candidates) handled.add(name);
     candidates.sort(([left, a], [right, b]) => b - a ||
       Number(right === expected) - Number(left === expected) || right.localeCompare(left));
     const latest = candidates[0];
     return latest ? [{ slug, brand, name: latest[0], sourceModified: latest[1], profile }] : [];
   });
+  if (!includeAdditional) return known;
+
+  const additional = new Map();
+  for (const [name, sourceModified] of files) {
+    if (handled.has(name)) continue;
+    const base = name.slice(0, -5);
+    if (/\b(?:promo(?:tion)?|campaigns?|stock|clearance|batteries|offers?|liquidation)\b/i.test(base.replaceAll('_', ' '))) continue;
+    const label = base.replaceAll('_', ' ')
+      .replace(/\s+OE[ _-]*lead\s*time.*$/i, '')
+      .replace(/(?:\s*[- ]\s*)?20\d{2}(?:[-.]\d{2}){0,2}\s*$/i, '')
+      .replace(/\s+price\s+lists?$/i, '')
+      .trim().normalize('NFKD').replace(/\p{M}/gu, '');
+    if (/^(?:vw vag audi|mercedes benz).*weeks$/i.test(label.replaceAll('-', ' '))) continue;
+    if (!/^[A-Za-z0-9][A-Za-z0-9 &+_-]{0,63}$/.test(label) || !/[A-Za-z]/.test(label)) continue;
+    const slug = 'folder-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
+    const previous = additional.get(slug);
+    if (!previous || previous.sourceModified < sourceModified ||
+        (previous.sourceModified === sourceModified && name.localeCompare(previous.name) > 0)) {
+      additional.set(slug, { slug, brand: label, name, sourceModified, profile: { discoverColumns: true } });
+    }
+  }
+  return [...known, ...additional.values()];
 }
 
-export async function discoverRomanyFolderSources(config, recipes, signal, fetchDirectory = fetch) {
+export async function discoverRomanyFolderSources(config, recipes, signal, fetchDirectory = fetch, includeAdditional = false) {
   const response = await fetchDirectory(config.collection, {
     method: 'PROPFIND', headers: { authorization: config.authorization, depth: '1', 'content-type': 'application/xml' },
     body: properties, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -76,5 +100,5 @@ export async function discoverRomanyFolderSources(config, recipes, signal, fetch
     xml += decoder.decode(chunk, { stream: true });
   }
   xml += decoder.decode();
-  return selectRomanyFolderSources(xml, config.collection, recipes);
+  return selectRomanyFolderSources(xml, config.collection, recipes, includeAdditional);
 }

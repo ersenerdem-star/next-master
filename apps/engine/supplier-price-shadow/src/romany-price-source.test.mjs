@@ -154,6 +154,22 @@ test('folder discovery selects current approved files and applies each shared wo
   assert.deepEqual(sources[2].profile.brandValues, ['BLUE PRINT', 'BLUE PRINT CAR']);
 });
 
+test('folder-wide discovery follows BMW and new brands without including offers or duplicate OE sources', () => {
+  const collection = new URL('https://supplier.example/remote.php/dav/files/reader/Share%20Folder/');
+  const files = [
+    ['BMW_2026.xlsx', fileDate], ['BMW_2027.xlsx', updateDate],
+    ['New%20Brand_2026.xlsx', updateDate], ['BMW_2027_PROMO.xlsx', updateDate],
+    ['RENAULT%20OE_lead%20time%203%20weeks_2026.xlsx', updateDate],
+    ['VW%20VAG%20Audi%203%20Weeks_2026.xlsx', updateDate], ['Mercedes%20Benz-3%20weeks_2026.xlsx', updateDate],
+  ];
+  const found = selectRomanyFolderSources(folderXml(files.map(([name, date]) => [collection.pathname + name, date])),
+    collection, watchedRomanyBrandRecipes, true);
+  assert.deepEqual(found.map(({ slug, name }) => [slug, name]), [
+    ['folder-bmw', 'BMW_2027.xlsx'], ['folder-new-brand', 'New Brand_2026.xlsx'],
+    ['folder-renault', 'RENAULT OE_lead time 3 weeks_2026.xlsx'],
+  ]);
+});
+
 test('expanded staging watch gives new versions to review and does not recreate identical content', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'romany-watch-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -185,7 +201,7 @@ test('expanded staging watch gives new versions to review and does not recreate 
     reviewFactory: (settings, _fetch, options) => {
       assert.equal(settings.ROMANY_CONFIRMED_FULL_LIST_SHA256, '');
       assert.equal(settings.ROMANY_LIVE_BASELINE_ENABLED, '1');
-      assert.equal(options.reviewTargets.size, 20);
+      assert.equal(options.reviewTargets.size, 23);
       return async batchDirectory => {
         assert.equal(batchDirectory, join(directory, 'brand-review-batch'));
         reviews += 1;
