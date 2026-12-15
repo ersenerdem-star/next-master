@@ -70,7 +70,7 @@ export function selectRomanyFolderSources(xml, collection, recipes, includeAddit
       .replace(/(?:\s*[- ]\s*)?20\d{2}(?:[-.]\d{2}){0,2}\s*$/i, '')
       .replace(/\s+price\s+lists?$/i, '')
       .trim().normalize('NFKD').replace(/\p{M}/gu, '');
-    if (/^(?:vw vag audi|mercedes benz).*weeks$/i.test(label.replaceAll('-', ' '))) continue;
+    if (/^nissens$/i.test(label) || /^(?:vw vag audi|mercedes benz).*weeks$/i.test(label.replaceAll('-', ' '))) continue;
     if (!/^[A-Za-z0-9][A-Za-z0-9 &+_-]{0,63}$/.test(label) || !/[A-Za-z]/.test(label)) continue;
     const slug = 'folder-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
     const previous = additional.get(slug);

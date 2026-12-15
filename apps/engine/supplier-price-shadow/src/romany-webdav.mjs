@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -95,14 +96,17 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
     return { status: 'newer_candidate_retained', brand: source.brand };
   }
   const etag = response.headers.get('etag');
+  const estimatedBytes = contentLength ? Number(contentLength) : maxBytes;
   const free = await statfs(directory);
-  if (free.bavail * free.bsize < 3 * maxBytes) {
+  if (free.bavail * free.bsize < estimatedBytes + 8 * 1024 * 1024) {
     await response.body.cancel();
     throw Error('ROMANY_REVIEW_DISK_SPACE');
   }
   const working = await mkdtemp(join(directory, '.incoming-'));
+  let scratch;
   try {
-    const file = join(working, 'source.xlsx');
+    if (config.discardSourceWorkbook) scratch = await mkdtemp(join(tmpdir(), 'romany-workbook-'));
+    const file = join(scratch ?? working, 'source.xlsx');
     const hash = createHash('sha256');
     let bytes = 0;
     await pipeline(Readable.fromWeb(response.body), new Transform({
@@ -146,6 +150,7 @@ async function collectFile(config, source, { fetchFile, prepare, signal }) {
     return { status: previous?.sha256 === sha256 ? 'unchanged' : 'prepared_for_review', ...receipt };
   } finally {
     await rm(working, { recursive: true, force: true });
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -170,14 +175,15 @@ export function romanyExpandedStagingWatch(config, env, {
 } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1' || env.SUPABASE_URL !== 'https://kaxsqafdevabkxofwdod.supabase.co' ||
       env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') return null;
-  const batch = { ...config, directory: join(config.directory, 'brand-review-batch') };
+  const batch = { ...config, directory: join(config.directory, 'brand-review-batch'), discardSourceWorkbook: true };
   return async signal => {
-    let discovered = [];
+    let discovered;
     try {
       discovered = await discoverRomanyFolderSources(batch, romanyBrandRecipes, signal, fetchSource, true);
     } catch (error) {
       const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
       console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
+      throw Error(code);
     }
     const results = await collectRomanySources(batch, { fetchFile: fetchSource, prepare, signal, sourceList: discovered });
     const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
