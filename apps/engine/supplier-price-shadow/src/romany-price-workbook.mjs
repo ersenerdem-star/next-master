@@ -69,7 +69,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         if (values.every(value => value == null || String(value).trim() === '')) continue;
         if (!columns) {
           const headers = values.map(value => String(value ?? '').trim().toUpperCase()).map(value => value === 'COD' ? 'CODE' : value);
-          const optional = profile?.discoverColumns ? ['MOQ','BRAND'] : [];
+          const optional = profile?.discoverColumns ? ['MOQ', 'BRAND', 'ORDER_CODE'] : [];
           const expected = profile?.headers ?? ['CODE', 'PRICE_EUR', ...optional.filter(header => headers.includes(header))];
           if (expected.some(header => headers.filter(value => value === header).length !== 1) ||
               headers.filter(Boolean).length !== expected.length) throw Error(`ROMANY_UNRECOGNIZED_HEADER:${worksheet.name}`);
@@ -86,7 +86,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           if (!profile.allowedBrands.includes(label)) throw Error(`ROMANY_UNEXPECTED_BRAND:${worksheet.name}:${row.number}`);
           if (!profile.brandValues.includes(label)) continue;
         }
-        if (profile?.discoverColumns && columns.brand >= 0) {
+        if (profile?.discoverColumns && !profile.brandValues && columns.brand >= 0) {
           const key = value => String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
           if (key(values[columns.brand]) !== key(brand)) throw Error('ROMANY_FOLDER_BRAND_MISMATCH');
         }

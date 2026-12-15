@@ -47,3 +47,23 @@ export const romanyBrandRecipes = [
 ];
 
 export const watchedRomanyBrandRecipes = romanyBrandRecipes.filter(([slug]) => !['ate', 'gates', 'hepu'].includes(slug));
+
+export const romanyFolderProfiles = new Map([
+  ['borgwarner', { headers: ['COD_COMANDA', 'COD_TECDOC', 'MOQ', 'SEGMENT', 'PRICE_EUR'], code: 'COD_TECDOC', moq: 'MOQ' }],
+  ['brembo', { headers: ['PART NUMBER', 'CATALOGUE PART NUMBER', 'PRICE_EUR', 'MOQ'], code: 'CATALOGUE PART NUMBER', moq: 'MOQ' }],
+  ['castrol-professional', { headers: ['ARTICLE_NUMBER', 'DESCRIPTION', 'PACK', 'PRICE_EUR'], code: 'ARTICLE_NUMBER' }],
+  ['delphi', { headers: ['PART NUMBER', 'PRICE INFORMATION', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ' }],
+  ['filtron', { headers: ['PART NO', 'CODE', 'MOQ', 'PRICE_EUR'], moq: 'MOQ' }],
+  ['hella', { headers: ['CODE', 'MOQ', 'PRICE_EUR', 'NORMALIZED'], moq: 'MOQ' }],
+  ['liqui-moly', { headers: ['CODE', 'DESCRIPTION', 'CONTENT', 'PACKING UNIT', 'PRICE_EUR'] }],
+  ['purflux', { headers: ['CODE', 'MOQ', 'PRICE_EUR', 'PALLET MOQ', 'PALLET PRICE'], moq: 'MOQ' }],
+  ['vdo', { headers: ['CATALOG NUMBER', 'MATERIAL NUMBER', 'PRICE_EUR', 'MINIMUM ORDER QTY'],
+    code: 'CATALOG NUMBER', moq: 'MINIMUM ORDER QTY' }],
+  ['wolf', { headers: ['CODE', 'DESCRIPTION', 'VISCOSITY', 'SPECS API/ACEA', 'SPECS OEM', 'CONTENT', 'UNIT', 'MOQ', 'PRICE_EUR'], moq: 'MOQ' }],
+]);
+
+export const romanyFolderSharedProfiles = new Map([
+  ['federal-mogul', { headers: ['PART NUMBER', 'BRAND', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ',
+    brands: ['AE', 'CHAMPION', 'FERODO', 'GLYCO', 'GOETZE', 'JURID', 'MONROE', 'MOOG', 'NURAL', 'PAYEN', 'WALKER'] }],
+  ['snr-ntn', { headers: ['CODE', 'PRICE_EUR', 'BRAND'], brands: ['SNR', 'NTN'] }],
+]);

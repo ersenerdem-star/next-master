@@ -1,4 +1,5 @@
 import { SaxesParser } from 'saxes';
+import { romanyFolderProfiles, romanyFolderSharedProfiles } from './romany-brand-profiles.mjs';
 
 const dav = 'DAV:';
 const maxListingBytes = 2 * 1024 * 1024;
@@ -76,10 +77,19 @@ export function selectRomanyFolderSources(xml, collection, recipes, includeAddit
     const previous = additional.get(slug);
     if (!previous || previous.sourceModified < sourceModified ||
         (previous.sourceModified === sourceModified && name.localeCompare(previous.name) > 0)) {
-      additional.set(slug, { slug, brand: label, name, sourceModified, profile: { discoverColumns: true } });
+      const profile = { discoverColumns: true, ...romanyFolderProfiles.get(slug.slice(7)) };
+      additional.set(slug, { slug, brand: label, name, sourceModified, profile });
     }
   }
-  return [...known, ...additional.values()];
+  const brands = [...additional.values()].flatMap(source => {
+    const shared = romanyFolderSharedProfiles.get(source.slug.slice(7));
+    if (!shared) return [source];
+    const { brands: allowedBrands, ...columns } = shared;
+    return allowedBrands.map(brand => ({ ...source, slug: 'folder-' + brand.toLowerCase(), brand,
+      profile: { ...source.profile, ...columns, brandValues: [brand], allowedBrands } }));
+  });
+  const standalone = new Set(additional.keys());
+  return [...known, ...brands.filter(source => !source.profile.brandValues || !standalone.has(source.slug))];
 }
 
 export async function discoverRomanyFolderSources(config, recipes, signal, fetchDirectory = fetch, includeAdditional = false) {

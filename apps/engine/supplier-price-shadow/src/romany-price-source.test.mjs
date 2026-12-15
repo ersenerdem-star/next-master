@@ -35,6 +35,23 @@ test('a shared workbook yields only the selected brand and preserves MOQ on the 
   await assert.rejects(prepareRomanyWorkbook(source, { profile, brand: 'LUK', sourceDate: '2026-12-09', outputDirectory: join(root, 'wrong') }), /ROMANY_UNEXPECTED_BRAND/);
 });
 
+test('BMW format binds the catalog code, EUR price and minimum quantity', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-bmw-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Price list').addRows([
+    ['CODE', 'ORDER_CODE', 'MOQ', 'PRICE_EUR'],
+    ['000123', 'SUPPLIER123', 3, 8.25],
+  ]);
+  const source = join(root, 'source.xlsx');
+  await workbook.xlsx.writeFile(source);
+  const outputDirectory = join(root, 'review');
+  const result = await prepareRomanyWorkbook(source, { brand: 'BMW', sourceDate: '2026-12-14',
+    outputDirectory, profile: { discoverColumns: true } });
+  assert.equal(result.candidateRows, 1);
+  assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n000123,8.25,3\n');
+});
+
 test('all sheets are scanned and competing prices retain both source locations', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'romany-workbook-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -167,6 +184,15 @@ test('folder-wide discovery follows BMW and new brands without including offers 
   assert.deepEqual(found.map(({ slug, name }) => [slug, name]), [
     ['folder-bmw', 'BMW_2027.xlsx'], ['folder-new-brand', 'New Brand_2026.xlsx'],
     ['folder-renault', 'RENAULT OE_lead time 3 weeks_2026.xlsx'],
+  ]);
+});
+
+test('Materom shared workbooks create candidates under each listed brand', () => {
+  const collection = new URL('https://supplier.example/remote.php/dav/files/reader/Share%20Folder/');
+  const xml = folderXml([[collection.pathname + 'SNR%20NTN_2026.xlsx', fileDate]]);
+  const found = selectRomanyFolderSources(xml, collection, watchedRomanyBrandRecipes, true);
+  assert.deepEqual(found.map(({ slug, profile }) => [slug, profile.brandValues]), [
+    ['folder-snr', ['SNR']], ['folder-ntn', ['NTN']],
   ]);
 });
 
