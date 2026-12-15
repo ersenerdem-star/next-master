@@ -68,7 +68,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         const values = row.values.slice(1);
         if (values.every(value => value == null || String(value).trim() === '')) continue;
         if (!columns) {
-          const headers = values.map(value => String(value ?? '').trim().toUpperCase()).map(value => value === 'COD' ? 'CODE' : value);
+          const headers = values.map(value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ')).map(value => value === 'COD' ? 'CODE' : value);
           const brandIndex = profile?.inferredBrandColumn;
           if (brandIndex !== undefined && profile.headers.every((name, index) => index === brandIndex
             ? !headers[index] || headers[index] === name

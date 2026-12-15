@@ -110,6 +110,31 @@ test('OSRAM and NEOLUX bind the verified unlabelled brand column and retain the 
   assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /,4,missing_product_code/);
 });
 
+test('confirmed Romany EUR layouts keep Elring dots and separate NGK from NTK', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-eur-layouts-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const collection = new URL('https://supplier.example/prices/');
+  const sources = selectRomanyFolderSources(folderXml([
+    [collection.pathname + 'ELRING_2026.xlsx', fileDate],
+    [collection.pathname + 'NGK%20-%20NTK_2026.xlsx', fileDate],
+  ]), collection, [], true);
+  for (const [name, rows, candidate] of [
+    ['ELRING', [['Elring Reference', 'COD', 'Packing Unit', 'Net Price'], ['000.162', '000162', 5, 2.50]],
+      'Product_Code,Buy_Price_EUR\n000.162,2.50\n'],
+    ['NTK', [['Brand\nSplit', 'Product', 'Stock', 'Net Price', 'MOQ'], ['NGK', 'Spark Plug', '0005', 4, 2],
+      ['NTK', 'O2 Sensor', '0007', 18, 1]], 'Product_Code,Buy_Price_EUR,MOQ\n0007,18.00,1\n'],
+  ]) {
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Price list').addRows(rows);
+    const file = join(root, name + '.xlsx');
+    await workbook.xlsx.writeFile(file);
+    const outputDirectory = join(root, name);
+    const source = sources.find(({ brand }) => brand === name);
+    await prepareRomanyWorkbook(file, { brand: name, sourceDate: '2026-12-15', outputDirectory, profile: source.profile });
+    assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), candidate);
+  }
+});
+
 test('all sheets are scanned and competing prices retain both source locations', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'romany-workbook-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

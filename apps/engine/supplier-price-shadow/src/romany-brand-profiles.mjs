@@ -55,7 +55,15 @@ export const romanyBrandRecipes = [
 
 export const watchedRomanyBrandRecipes = romanyBrandRecipes.filter(([slug]) => !['ate', 'gates', 'hepu'].includes(slug));
 
+// These Romany layouts use EUR per the administrator's confirmation. Keep their price aliases scoped to these layouts.
 export const romanyFolderProfiles = new Map([
+  ['continental-air-spring', { headers: ['CODE', 'TECDOC', 'FBETR'], code: 'TECDOC', price: 'FBETR',
+    sourceBrand: 'Continental', reportMissingCode: true }],
+  ['elring', { headers: ['ELRING REFERENCE', 'CODE', 'PACKING UNIT', 'NET PRICE'],
+    code: 'ELRING REFERENCE', price: 'NET PRICE', reportMissingCode: true }],
+  ['nissan', { headers: ['PARTCODE', 'PART-DESCRIPTION', 'PRICE/PC'], code: 'PARTCODE', price: 'PRICE/PC',
+    reportMissingCode: true }],
+  ['renault', { headers: ['CODE', 'EXPR1001'], price: 'EXPR1001', reportMissingCode: true }],
   ['hepu-coolant-aditives', { headers: ['HEPU', 'HEPU REF', 'LITER', 'DESCRIPTION', 'PRICE_EUR'], code: 'HEPU REF',
     sourceBrand: 'Hepu', baseline: 'hepu' }],
   ['mercedes-oils-lead-time-3-4-weeks', { headers: ['MATEROM INTERN CODE', 'MB ARTICLE NO', 'PRODUCT NAME', 'PRICE_EUR', 'MOQ'],
@@ -74,6 +82,9 @@ export const romanyFolderProfiles = new Map([
 ]);
 
 export const romanyFolderSharedProfiles = new Map([
+  ['ngk-ntk', { headers: ['BRAND SPLIT', 'PRODUCT', 'STOCK', 'NET PRICE', 'MOQ'],
+    brand: 'BRAND SPLIT', code: 'STOCK', price: 'NET PRICE', moq: 'MOQ', reportMissingCode: true,
+    brands: ['NGK', 'NTK'] }],
   ['federal-mogul', { headers: ['PART NUMBER', 'BRAND', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ',
     brands: ['AE', 'CHAMPION', 'FERODO', 'GLYCO', 'GOETZE', 'JURID', 'MONROE', 'MOOG', 'NURAL', 'PAYEN', 'WALKER'] }],
   ['osram-neolux', { headers: ['EAN', 'SHORT CODE', 'MINIMUM ORDER QUANTITY', 'BRAND', 'PRICE_EUR'],
