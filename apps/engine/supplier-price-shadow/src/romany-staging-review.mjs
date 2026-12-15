@@ -227,7 +227,7 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     for (const [slug, target] of reviewTargets) {
       signal.throwIfAborted();
       try {
-        const root = join(directory, slug);
+        const root = join(directory, target.archive ?? slug);
         const current = await readJson(join(root, 'latest.json'));
         if (!sha.test(current?.sha256 ?? '')) continue;
         const snapshots = new Set([current.sha256]);

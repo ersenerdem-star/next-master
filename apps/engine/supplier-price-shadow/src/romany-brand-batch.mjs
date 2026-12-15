@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { collectRomanySources, romanySourceConfig } from './romany-webdav.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 
-import { romanyBatchSupplier as supplier, romanyBrandRecipes as recipes } from './romany-brand-profiles.mjs';
+import { romanyBatchSupplier as supplier, romanyBrandRecipes as recipes, romanySourceArchive } from './romany-brand-profiles.mjs';
 
 const args = process.argv.slice(2);
 if (args.length === 0 || args.some(slug => !recipes.some(recipe => recipe[0] === slug))) {
@@ -18,6 +18,6 @@ for (const [slug, brand, name, stageBrand, profile] of recipes.filter(recipe => 
   const [result] = await collectRomanySources(config, { sourceList: [{ slug, brand, name, profile }], signal });
   console.log(JSON.stringify({ stage: 'romany-folder-batch', slug, ...result, published: false }));
   if (!result.candidateRows && result.status !== 'unchanged') continue;
-  const review = romanyStagingReview(env, fetch, { reviewTargets: new Map([[slug, { name: brand, supplier, brand: stageBrand }]]), verifyIdentity: true });
+  const review = romanyStagingReview(env, fetch, { reviewTargets: new Map([[slug, { name: brand, supplier, brand: stageBrand, archive: romanySourceArchive(slug, profile) }]]), verifyIdentity: true });
   await review(config.directory, signal);
 }

@@ -132,7 +132,20 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       }
     }
     if (!worksheets.some(sheet => sheet.rows > 0)) throw Error('ROMANY_EMPTY_WORKBOOK');
-    db.exec(`commit; create index observations_code on observations(code);
+    db.exec('create index observations_code on observations(code)');
+    if (profile?.coalesce809) {
+      // Prefer the existing base article. A variant without a priced base row is held for review.
+      db.exec(`update observations as variant set
+          excluded_reason = coalesce(variant.excluded_reason, case when not exists (
+            select 1 from observations base where base.code=substr(variant.code,1,length(variant.code)-4)
+              and instr(base.product_code, ':')=0 and base.cents is not null
+          ) then 'missing_priced_base_code' end)
+        where substr(variant.code,-4)=':809';
+        update observations set code=substr(code,1,length(code)-4),
+          cents=case when excluded_reason is not null then null else cents end
+        where substr(code,-4)=':809';`);
+    }
+    db.exec(`commit;
       create table grouped as select code, count(*) occurrences, count(cents) priced_rows,
         case when count(*) filter(where excluded_reason in ('invalid_price','invalid_minimum_quantity')) > 0 then 0
           else count(distinct case when cents is not null then printf('%d:%s', cents, coalesce(moq, '')) end) end price_count,
@@ -155,7 +168,8 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     // session. Keeping them in the receipt also keeps large candidates compact.
     const hasMoq = Boolean(profile?.moq || (profile?.discoverColumns && db.prepare('select 1 from observations where moq is not null limit 1').get()));
     await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR', ...(hasMoq ? ['MOQ'] : [])], db.prepare(`
-      select (select o.product_code from observations o where o.code=g.code and o.cents is not null order by o.rowid limit 1),
+      select (select o.product_code from observations o where o.code=g.code and o.cents is not null
+        order by ${profile?.coalesce809 ? "instr(o.product_code, ':') <> 0, " : ''}o.rowid limit 1),
         printf('%d.%02d',g.cents/100,g.cents%100) as price ${hasMoq ? ', moq' : ''}
       from grouped g where price_count=1 order by code`).iterate());
     const missingCodes = db.prepare("select count(*) as rows from observations where excluded_reason='missing_product_code'").get().rows;

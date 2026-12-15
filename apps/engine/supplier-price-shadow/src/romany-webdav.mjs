@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
-import { romanyBatchSupplier, romanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { romanyBatchSupplier, romanyBrandRecipes, romanySourceArchive } from './romany-brand-profiles.mjs';
 import { discoverRomanyFolderSources } from './romany-folder.mjs';
 import { runDailySupplierSource } from './supplier-daily-source.mjs';
 
@@ -61,7 +61,7 @@ async function priorReceipt(file) {
 }
 
 async function collectFile(config, source, { fetchFile, prepare, signal }) {
-  const directory = join(config.directory, source.slug);
+  const directory = join(config.directory, romanySourceArchive(source.slug, source.profile));
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const marker = join(directory, 'latest.json');
   const previous = await priorReceipt(marker);
@@ -187,7 +187,8 @@ export function romanyExpandedStagingWatch(config, env, {
       throw Error(code);
     }
     const results = await collectRomanySources(batch, { fetchFile: fetchSource, prepare, signal, sourceList: discovered });
-    const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
+    const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand, profile]) =>
+      [slug, { name, brand, supplier: romanyBatchSupplier, archive: romanySourceArchive(slug, profile) }]));
     for (const source of discovered.filter(source => source.profile?.discoverColumns)) {
       const receipt = await priorReceipt(join(batch.directory, source.slug, 'latest.json'));
       if (!receipt?.sha256) continue;

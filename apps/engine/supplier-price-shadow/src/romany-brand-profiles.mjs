@@ -15,7 +15,14 @@ function splitGroup(slug, groups, headers, code = 'CODE', moq) {
 
 const febiProfile = slug => splitGroup(slug, febiGroups, ['BG GROUP', 'BRAND', 'MOQ', 'PRICE_EUR'], 'BG GROUP', 'MOQ');
 const schaefflerProfile = slug => splitGroup(slug, schaefflerGroups, ['TECDOC NO.', 'BRAND', 'MOQ', 'PRICE_EUR'], 'TECDOC NO.', 'MOQ');
-const zfProfile = slug => splitGroup(slug, zfGroups, [...prices, 'BRAND']);
+const zfProfile = slug => {
+  const profile = splitGroup(slug, zfGroups, [...prices, 'BRAND']);
+  return slug === 'sachs' ? { ...profile, coalesce809: true, archiveRevision: 'without-809' } : profile;
+};
+
+export function romanySourceArchive(slug, profile) {
+  return profile?.archiveRevision ? `${slug}-${profile.archiveRevision}` : slug;
+}
 const valeoProfile = slug => splitGroup(slug, valeoGroups, [...prices, 'BRAND', 'MOQ'], 'CODE', 'MOQ');
 
 export const romanyBrandRecipes = [

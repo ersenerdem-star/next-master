@@ -9,7 +9,7 @@ import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanyExpandedStagingWatch, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
 import { selectRomanyFolderSources } from './romany-folder.mjs';
-import { watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { romanyBrandRecipes, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -62,6 +62,28 @@ test('BMW format binds the catalog code, EUR price and minimum quantity', async 
 test('Sachs comparison preserves variant identifiers and leading zeroes', () => {
   assert.equal(normalizeRomanyCode('00.1878 010329:809', 'sachs'), '001878010329:809');
   assert.notEqual(normalizeRomanyCode('1878010329', 'Sachs'), normalizeRomanyCode('1878010329:809', 'Sachs'));
+});
+
+test('Romany Sachs uses the base code only when its priced variant agrees', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-sachs-base-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [, brand, , , profile] = romanyBrandRecipes.find(([slug]) => slug === 'sachs');
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Price list').addRows([
+    ['CODE', 'PRICE_EUR', 'BRAND'],
+    ['001:809', 8.25, 'SACHS'], ['001', 8.25, 'SACHS'],
+    ['002:809', 9, 'SACHS'], ['002', 10, 'SACHS'],
+    ['003:809', 11, 'SACHS'],
+    ['004:810', 12, 'SACHS'], ['001:809', 20, 'LEMFORDER'],
+  ]);
+  const file = join(root, 'source.xlsx');
+  await workbook.xlsx.writeFile(file);
+  const outputDirectory = join(root, 'review');
+  const result = await prepareRomanyWorkbook(file, { brand, sourceDate: '2026-12-15', outputDirectory, profile });
+  assert.equal(result.conflictingCodes, 1);
+  assert.equal(result.excludedCodes, 1);
+  assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR\n001,8.25\n004:810,12.00\n');
+  assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /003:809,Price list,6,missing_priced_base_code/);
 });
 
 test('OSRAM and NEOLUX bind the verified unlabelled brand column and retain the short catalog code', async t => {
