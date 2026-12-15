@@ -227,7 +227,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const watch = process.argv.includes('--watch');
     const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env);
     const scan = async () => {
-      const results = await collectRomanySources(config, { signal: controller.signal });
+      const signal = controller.signal;
+      const sourceList = watch
+        ? await discoverRomanyFolderSources(config, sources.map(({ slug, brand, name }) => [slug, brand, name]), signal)
+        : sources;
+      const results = await collectRomanySources(config, { signal, sourceList });
       console.log(JSON.stringify({ stage: 'romany-download', results, published: false }));
       if (stageReview) await stageReview(config.directory, controller.signal);
       if (expandedWatch) await expandedWatch(controller.signal);
