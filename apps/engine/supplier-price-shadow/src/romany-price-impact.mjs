@@ -80,7 +80,7 @@ async function write(stream, data) {
 }
 
 export async function prepareRomanyImpact({
-  slug, baseline, candidate, receipt, directory, signal, manualCodes,
+  slug, baseline, candidate, receipt, directory, signal, manualCodes, candidateScopeOnly = false,
   expectedBaseline = baselineRows[slug], baselineKind = slug === 'nissens' ? 'legacy' : 'published', comparedOn = baselineDate,
 }) {
   const legacy = baselineKind === 'legacy';
@@ -104,7 +104,7 @@ export async function prepareRomanyImpact({
       const change = before && after
         ? after.cents === before.cents ? null : after.cents > before.cents ? 'increased' : 'decreased'
         : before ? 'removed' : 'added';
-      if (change) {
+      if (change && (change !== 'removed' || !candidateScopeOnly)) {
         const item = { code: (after ?? before).code, change, previous: decimal(before?.cents ?? null), candidate: decimal(after?.cents ?? null) };
         const delta = before && after ? decimal(after.cents - before.cents) : null;
         const line = [labels[change], safeCell(item.code), item.previous, item.candidate, delta]

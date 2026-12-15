@@ -44,7 +44,7 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
   const syncBaselines = suppliedBaseline
     ? async () => new Map([[suppliedBaseline.slug, suppliedBaseline.manifest]])
     : automaticImpact && env.ROMANY_LIVE_BASELINE_ENABLED !== '0'
-      ? createRomanyBaselineSync(request, fetchRequest, [...reviewTargets.keys()])
+      ? createRomanyBaselineSync(request, fetchRequest, [...new Set([...reviewTargets].map(([slug, target]) => target.baseline ?? slug))])
       : null;
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   const headers = { apikey: key, ...(key.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${key}` }) };
@@ -100,13 +100,14 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     if (suppliedBaseline?.slug === slug) {
       baseline = suppliedBaseline.body.stream();
     } else {
-      const key = manifest ? baselineObject(slug, manifest.version) : `baselines/${baselineDate}/${slug}.tsv.gz`;
+      const key = manifest ? baselineObject(reviewTargets.get(slug)?.baseline ?? slug, manifest.version) : `baselines/${baselineDate}/${slug}.tsv.gz`;
       const response = await request(`/storage/v1/object/authenticated/supplier-release-review/${key}`, { method: 'GET', signal });
       if (!response.ok || !response.body) throw Error(`ROMANY_REVIEW_BASELINE_${response.status}`);
       baseline = response.body;
     }
     return prepareRomanyImpact({
       slug, baseline, candidate: path, receipt, directory: dir, signal, manualCodes: suppliedBaseline?.manualCodes,
+      candidateScopeOnly: Boolean(reviewTargets.get(slug)?.baseline),
       ...(manifest && { expectedBaseline: manifest.rowCount, baselineKind: manifest.kind, comparedOn: manifest.date }),
     });
   }
@@ -118,6 +119,9 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
       const { summary } = await calculateImpact({ slug, path, receipt, manifest, dir, signal });
       if ((sourceName === 'Romany' || firstList && sourceName === 'Leyo') && manifest.rowCount === 0 &&
           summary.added_count === receipt.candidateRows) return summary;
+      // Two source files cover only manufacturer fluid SKUs. Their verified workbook profiles
+      // identify the brand independently of how many all-brand prices the subset overlaps.
+      if (reviewTargets.get(slug)?.baseline) return summary;
       const matched = manifest.rowCount - summary.removed_count;
       if (matched < Math.ceil(manifest.rowCount / 2) || matched < Math.ceil(receipt.candidateRows / 2)) {
         console.log(JSON.stringify({ stage: 'romany-identity', brand: slug, matched, baselineRows: manifest.rowCount,
@@ -136,8 +140,8 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     const reviewFile = join(snapshot, 'staging-review.json');
     if (!receipt || receipt.brand !== target.name || receipt.sha256 !== fileSha) return;
     const previous = await readJson(reviewFile);
-    const confirmedFullList = confirmedFullLists.has(fileSha) && !receipt.requiresReview;
-    const manifest = baselines?.get(slug);
+    const confirmedFullList = !target.baseline && confirmedFullLists.has(fileSha) && !receipt.requiresReview;
+    const manifest = baselines?.get(target.baseline ?? slug);
     const reconsider = (previous?.status === 'held_for_source_review' &&
       (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList))) ||
       (previous?.status === 'unchanged_against_romany' && manifest && previous.baselineVersion !== manifest.version);

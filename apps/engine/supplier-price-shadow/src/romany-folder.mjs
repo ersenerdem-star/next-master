@@ -78,18 +78,20 @@ export function selectRomanyFolderSources(xml, collection, recipes, includeAddit
     if (!previous || previous.sourceModified < sourceModified ||
         (previous.sourceModified === sourceModified && name.localeCompare(previous.name) > 0)) {
       const profile = { discoverColumns: true, ...romanyFolderProfiles.get(slug.slice(7)) };
-      additional.set(slug, { slug, brand: label, name, sourceModified, profile });
+      additional.set(slug, { slug, brand: profile.sourceBrand ?? label, name, sourceModified, profile });
     }
   }
   const brands = [...additional.values()].flatMap(source => {
     const shared = romanyFolderSharedProfiles.get(source.slug.slice(7));
     if (!shared) return [source];
-    const { brands: allowedBrands, ...columns } = shared;
-    return allowedBrands.map(brand => ({ ...source, slug: 'folder-' + brand.toLowerCase(), brand,
-      profile: { ...source.profile, ...columns, brandValues: [brand], allowedBrands } }));
+    const { brands: allowedBrands, codes, ...columns } = shared;
+    return allowedBrands.map(brand => ({ ...source, slug: 'folder-' + brand.toLowerCase(), brand, shared: true,
+      profile: { ...source.profile, ...columns, ...(codes
+        ? { code: codes[brand], skipBlankCode: true }
+        : { brandValues: [brand], allowedBrands }) } }));
   });
   const standalone = new Set(additional.keys());
-  return [...known, ...brands.filter(source => !source.profile.brandValues || !standalone.has(source.slug))];
+  return [...known, ...brands.filter(source => !source.shared || !standalone.has(source.slug))];
 }
 
 export async function discoverRomanyFolderSources(config, recipes, signal, fetchDirectory = fetch, includeAdditional = false) {

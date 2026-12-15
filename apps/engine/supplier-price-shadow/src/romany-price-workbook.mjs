@@ -69,6 +69,10 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         if (values.every(value => value == null || String(value).trim() === '')) continue;
         if (!columns) {
           const headers = values.map(value => String(value ?? '').trim().toUpperCase()).map(value => value === 'COD' ? 'CODE' : value);
+          const brandIndex = profile?.inferredBrandColumn;
+          if (brandIndex !== undefined && profile.headers.every((name, index) => index === brandIndex
+            ? !headers[index] || headers[index] === name
+            : headers[index] === name)) headers[brandIndex] = 'BRAND';
           const optional = profile?.discoverColumns ? ['MOQ', 'BRAND', 'ORDER_CODE'] : [];
           const expected = profile?.headers ?? ['CODE', 'PRICE_EUR', ...optional.filter(header => headers.includes(header))];
           if (expected.some(header => headers.filter(value => value === header).length !== 1) ||
@@ -91,6 +95,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           if (key(values[columns.brand]) !== key(brand)) throw Error('ROMANY_FOLDER_BRAND_MISMATCH');
         }
         const rawCode = values[columns.code];
+        if (profile?.skipBlankCode && !String(rawCode ?? '').trim()) continue;
         if (typeof rawCode !== 'string' && !Number.isSafeInteger(rawCode)) {
           throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
         }

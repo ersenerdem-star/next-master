@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
+import { normalizeRomanyCode } from './romany-brand-code.mjs';
 import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanyExpandedStagingWatch, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
@@ -56,6 +57,31 @@ test('BMW format binds the catalog code, EUR price and minimum quantity', async 
   assert.equal(result.requiresReview, true);
   assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n000123,8.25,3\n');
   assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /000124,Price list,3,invalid_minimum_quantity/);
+});
+
+test('Sachs comparison preserves variant identifiers and leading zeroes', () => {
+  assert.equal(normalizeRomanyCode('00.1878 010329:809', 'sachs'), '001878010329:809');
+  assert.notEqual(normalizeRomanyCode('1878010329', 'Sachs'), normalizeRomanyCode('1878010329:809', 'Sachs'));
+});
+
+test('OSRAM and NEOLUX bind the verified unlabelled brand column and retain the short catalog code', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-lighting-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const collection = new URL('https://supplier.example/prices/');
+  const sources = selectRomanyFolderSources(folderXml([[collection.pathname + 'OSRAM%20-%20NEOLUX_2026.xlsx', fileDate]]),
+    collection, [], true);
+  const source = sources.find(({ brand }) => brand === 'OSRAM');
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Price list').addRows([
+    ['EAN', 'Short Code', 'Minimum Order Quantity', null, 'PRICE_EUR'],
+    ['400831', '0001', 2, 'OSRAM', 8.25],
+    ['400832', '0002', 3, 'NEOLUX', 9.25],
+  ]);
+  const file = join(root, 'source.xlsx');
+  await workbook.xlsx.writeFile(file);
+  const outputDirectory = join(root, 'review');
+  await prepareRomanyWorkbook(file, { brand: source.brand, sourceDate: '2026-12-10', outputDirectory, profile: source.profile });
+  assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n0001,8.25,2\n');
 });
 
 test('all sheets are scanned and competing prices retain both source locations', async t => {

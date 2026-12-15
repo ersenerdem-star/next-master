@@ -49,6 +49,10 @@ export const romanyBrandRecipes = [
 export const watchedRomanyBrandRecipes = romanyBrandRecipes.filter(([slug]) => !['ate', 'gates', 'hepu'].includes(slug));
 
 export const romanyFolderProfiles = new Map([
+  ['hepu-coolant-aditives', { headers: ['HEPU', 'HEPU REF', 'LITER', 'DESCRIPTION', 'PRICE_EUR'], code: 'HEPU REF',
+    sourceBrand: 'Hepu', baseline: 'hepu' }],
+  ['mercedes-oils-lead-time-3-4-weeks', { headers: ['MATEROM INTERN CODE', 'MB ARTICLE NO', 'PRODUCT NAME', 'PRICE_EUR', 'MOQ'],
+    code: 'MB ARTICLE NO', moq: 'MOQ', sourceBrand: 'Mercedes-Benz', baseline: 'mercedes' }],
   ['borgwarner', { headers: ['COD_COMANDA', 'COD_TECDOC', 'MOQ', 'SEGMENT', 'PRICE_EUR'], code: 'COD_TECDOC', moq: 'MOQ' }],
   ['brembo', { headers: ['PART NUMBER', 'CATALOGUE PART NUMBER', 'PRICE_EUR', 'MOQ'], code: 'CATALOGUE PART NUMBER', moq: 'MOQ' }],
   ['castrol-professional', { headers: ['ARTICLE_NUMBER', 'DESCRIPTION', 'PACK', 'PRICE_EUR'], code: 'ARTICLE_NUMBER' }],
@@ -65,5 +69,11 @@ export const romanyFolderProfiles = new Map([
 export const romanyFolderSharedProfiles = new Map([
   ['federal-mogul', { headers: ['PART NUMBER', 'BRAND', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ',
     brands: ['AE', 'CHAMPION', 'FERODO', 'GLYCO', 'GOETZE', 'JURID', 'MONROE', 'MOOG', 'NURAL', 'PAYEN', 'WALKER'] }],
+  ['osram-neolux', { headers: ['EAN', 'SHORT CODE', 'MINIMUM ORDER QUANTITY', 'BRAND', 'PRICE_EUR'],
+    code: 'SHORT CODE', moq: 'MINIMUM ORDER QUANTITY', inferredBrandColumn: 3, brands: ['OSRAM', 'NEOLUX'] }],
+  ['total-elf', { headers: ['MATERIAL CODE', 'MATERIAL DESCRIPTION', 'LITERS', 'PRICE_EUR', 'BRAND'],
+    code: 'MATERIAL CODE', inferredBrandColumn: 4, brands: ['TOTAL', 'ELF'] }],
+  ['spidan-lobro', { headers: ['SPIDAN', 'LOBRO', 'DESCRIPTION', 'UNIT', 'PRICE_EUR'],
+    codes: { SPIDAN: 'SPIDAN', LOBRO: 'LOBRO' }, brands: ['SPIDAN', 'LOBRO'] }],
   ['snr-ntn', { headers: ['CODE', 'PRICE_EUR', 'BRAND'], brands: ['SNR', 'NTN'] }],
 ]);

@@ -202,7 +202,7 @@ export function romanyExpandedStagingWatch(config, env, {
         if (!response.ok) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
         const brand = await response.json();
         if (!/^[a-f0-9-]{36}$/.test(brand?.id ?? '')) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
-        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier });
+        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier, baseline: source.profile.baseline });
       } catch {
         console.log(JSON.stringify({ stage: 'romany-expanded-download', brand: source.brand, status: 'needs_attention',
           error: 'ROMANY_FOLDER_STAGING_BRAND_REQUIRED', published: false }));
