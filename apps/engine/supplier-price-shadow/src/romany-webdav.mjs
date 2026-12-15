@@ -179,7 +179,8 @@ export function romanyExpandedStagingWatch(config, env, {
   return async signal => {
     let discovered;
     try {
-      discovered = await discoverRomanyFolderSources(batch, romanyBrandRecipes, signal, fetchSource, true);
+      discovered = (await discoverRomanyFolderSources(batch, romanyBrandRecipes, signal, fetchSource, true))
+        .map(source => ({ ...source, profile: { ...source.profile, reviewMalformedRows: true } }));
     } catch (error) {
       const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
       console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
@@ -208,7 +209,7 @@ export function romanyExpandedStagingWatch(config, env, {
       }
     }
     console.log(JSON.stringify({ stage: 'romany-expanded-download', configuredBrands: targets.size, foundBrands: discovered.length,
-      results: results.map(({ brand, status, error, candidateRows }) => ({ brand, status, error, candidateRows })), published: false }));
+      results: results.map(({ brand, status, error, candidateRows, invalidRows }) => ({ brand, status, error, candidateRows, invalidRows })), published: false }));
     const review = reviewFactory({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
       ROMANY_LIVE_BASELINE_ENABLED: '1' }, fetchSource, { reviewTargets: targets, verifyIdentity: true, retryArchived: true });
     await review(batch.directory, signal);

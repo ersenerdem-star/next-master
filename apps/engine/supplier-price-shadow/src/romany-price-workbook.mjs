@@ -45,7 +45,7 @@ async function writeCsv(file, header, rows) {
 }
 
 export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDirectory, retainInspectionDatabase = true, profile, workbookReader = readSupplierPriceWorksheets }) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9 &-]*$/.test(brand ?? '')) throw Error('ROMANY_INVALID_BRAND');
+  if (!/^[A-Za-z0-9][A-Za-z0-9 &+-]*$/.test(brand ?? '')) throw Error('ROMANY_INVALID_BRAND');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(sourceDate ?? '') ||
       Number.isNaN(Date.parse(sourceDate)) || new Date(sourceDate).toISOString().slice(0, 10) !== sourceDate) {
     throw Error('ROMANY_INVALID_SOURCE_DATE');
@@ -97,18 +97,22 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         const productCode = String(rawCode).trim();
         const code = normalizeRomanyCode(productCode, brand);
         if (!/[A-Z0-9]/.test(code) || /^[=+@-]/.test(productCode) || /[\r\n\t]/.test(productCode)) throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
-        let cents;
+        let cents = null;
+        let malformed = null;
         try {
           cents = euroCents(values[columns.price]);
         } catch (error) {
-          throw Error(`${error.message}:${worksheet.name}:${row.number}`);
+          if (!profile?.reviewMalformedRows) throw Error(`${error.message}:${worksheet.name}:${row.number}`);
+          malformed = 'invalid_price';
         }
-        const excluded = cents === null ? 'missing_price' : cents === 0 ? 'zero_price' : null;
         const rawMoq = String(values[columns.moq] ?? '').trim();
-        const moq = rawMoq ? Number(rawMoq) : null;
+        let moq = rawMoq ? Number(rawMoq) : null;
         if (moq !== null && (!/^\d+$/.test(rawMoq) || !Number.isSafeInteger(moq) || moq <= 0 || moq > 2147483647)) {
-          throw Error(`ROMANY_INVALID_MINIMUM_QUANTITY:${worksheet.name}:${row.number}`);
+          if (!profile?.reviewMalformedRows) throw Error(`ROMANY_INVALID_MINIMUM_QUANTITY:${worksheet.name}:${row.number}`);
+          malformed ??= 'invalid_minimum_quantity';
+          moq = null;
         }
+        const excluded = malformed ?? (cents === null ? 'missing_price' : cents === 0 ? 'zero_price' : null);
         result.rows += 1;
         result.excluded += Number(excluded !== null);
         insert.run(code, productCode, excluded ? null : cents, worksheet.name, row.number, excluded, moq);
@@ -117,7 +121,8 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     if (!worksheets.some(sheet => sheet.rows > 0)) throw Error('ROMANY_EMPTY_WORKBOOK');
     db.exec(`commit; create index observations_code on observations(code);
       create table grouped as select code, count(*) occurrences, count(cents) priced_rows,
-        count(distinct case when cents is not null then printf('%d:%s', cents, coalesce(moq, '')) end) price_count,
+        case when count(*) filter(where excluded_reason in ('invalid_price','invalid_minimum_quantity')) > 0 then 0
+          else count(distinct case when cents is not null then printf('%d:%s', cents, coalesce(moq, '')) end) end price_count,
         min(cents) cents, min(moq) filter(where cents is not null) moq
       from observations group by code;
       create unique index grouped_code on grouped(code);`);
@@ -140,8 +145,9 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       select (select o.product_code from observations o where o.code=g.code and o.cents is not null order by o.rowid limit 1),
         printf('%d.%02d',g.cents/100,g.cents%100) as price ${hasMoq ? ', moq' : ''}
       from grouped g where price_count=1 order by code`).iterate());
-    const requiresReview = counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
-    return { brand, sourceDate, worksheets, ...counts, requiresReview, ...(profile?.discoverColumns ? { hasMoq } : {}) };
+    const invalidRows = db.prepare("select count(*) as rows from observations where excluded_reason in ('invalid_price','invalid_minimum_quantity')").get().rows;
+    const requiresReview = invalidRows > 0 || counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
+    return { brand, sourceDate, worksheets, ...counts, requiresReview, invalidRows, ...(profile?.discoverColumns ? { hasMoq } : {}) };
   } finally {
     db?.close();
     if (scratch) await rm(scratch, { recursive: true, force: true });

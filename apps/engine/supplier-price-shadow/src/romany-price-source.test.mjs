@@ -42,14 +42,20 @@ test('BMW format binds the catalog code, EUR price and minimum quantity', async 
   workbook.addWorksheet('Price list').addRows([
     ['CODE', 'ORDER_CODE', 'MOQ', 'PRICE_EUR'],
     ['000123', 'SUPPLIER123', 3, 8.25],
+    ['000124', 'SUPPLIER124', 0, 1.35],
+    ['000124', 'SUPPLIER124', 1, 1.35],
+    ['000125', 'SUPPLIER125', 1, 'not a price'],
   ]);
   const source = join(root, 'source.xlsx');
   await workbook.xlsx.writeFile(source);
   const outputDirectory = join(root, 'review');
   const result = await prepareRomanyWorkbook(source, { brand: 'BMW', sourceDate: '2026-12-14',
-    outputDirectory, profile: { discoverColumns: true } });
+    outputDirectory, profile: { discoverColumns: true, reviewMalformedRows: true } });
   assert.equal(result.candidateRows, 1);
+  assert.equal(result.invalidRows, 2);
+  assert.equal(result.requiresReview, true);
   assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n000123,8.25,3\n');
+  assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /000124,Price list,3,invalid_minimum_quantity/);
 });
 
 test('all sheets are scanned and competing prices retain both source locations', async t => {
