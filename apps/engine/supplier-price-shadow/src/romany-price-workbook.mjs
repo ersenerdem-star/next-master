@@ -56,7 +56,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
   try {
     db = new DatabaseSync(join(scratch ?? outputDirectory, 'source.sqlite'));
     db.exec(`create table observations (
-      code text not null, product_code text not null, cents integer, sheet text not null,
+      code text, product_code text not null, cents integer, sheet text not null,
       source_row integer not null, excluded_reason text, moq integer); begin`);
     const insert = db.prepare('insert into observations values (?,?,?,?,?,?,?)');
     const worksheets = [];
@@ -95,7 +95,15 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           if (key(values[columns.brand]) !== key(brand)) throw Error('ROMANY_FOLDER_BRAND_MISMATCH');
         }
         const rawCode = values[columns.code];
-        if (profile?.skipBlankCode && !String(rawCode ?? '').trim()) continue;
+        if (!String(rawCode ?? '').trim()) {
+          if (profile?.reportMissingCode) {
+            result.rows += 1;
+            result.excluded += 1;
+            insert.run(null, '', null, worksheet.name, row.number, 'missing_product_code', null);
+            continue;
+          }
+          if (profile?.skipBlankCode) continue;
+        }
         if (typeof rawCode !== 'string' && !Number.isSafeInteger(rawCode)) {
           throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
         }
@@ -129,7 +137,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         case when count(*) filter(where excluded_reason in ('invalid_price','invalid_minimum_quantity')) > 0 then 0
           else count(distinct case when cents is not null then printf('%d:%s', cents, coalesce(moq, '')) end) end price_count,
         min(cents) cents, min(moq) filter(where cents is not null) moq
-      from observations group by code;
+      from observations where code is not null group by code;
       create unique index grouped_code on grouped(code);`);
     const counts = db.prepare(`select count(*) codes, coalesce(sum(occurrences),0) sourceRows,
       coalesce(sum(occurrences-priced_rows),0) excludedRows,
@@ -150,7 +158,10 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       select (select o.product_code from observations o where o.code=g.code and o.cents is not null order by o.rowid limit 1),
         printf('%d.%02d',g.cents/100,g.cents%100) as price ${hasMoq ? ', moq' : ''}
       from grouped g where price_count=1 order by code`).iterate());
-    const invalidRows = db.prepare("select count(*) as rows from observations where excluded_reason in ('invalid_price','invalid_minimum_quantity')").get().rows;
+    const missingCodes = db.prepare("select count(*) as rows from observations where excluded_reason='missing_product_code'").get().rows;
+    counts.sourceRows += missingCodes;
+    counts.excludedRows += missingCodes;
+    const invalidRows = missingCodes + db.prepare("select count(*) as rows from observations where excluded_reason in ('invalid_price','invalid_minimum_quantity')").get().rows;
     const requiresReview = invalidRows > 0 || counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
     return { brand, sourceDate, worksheets, ...counts, requiresReview, invalidRows, ...(profile?.discoverColumns ? { hasMoq } : {}) };
   } finally {

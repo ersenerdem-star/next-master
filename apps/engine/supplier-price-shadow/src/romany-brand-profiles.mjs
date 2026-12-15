@@ -70,7 +70,7 @@ export const romanyFolderSharedProfiles = new Map([
   ['federal-mogul', { headers: ['PART NUMBER', 'BRAND', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ',
     brands: ['AE', 'CHAMPION', 'FERODO', 'GLYCO', 'GOETZE', 'JURID', 'MONROE', 'MOOG', 'NURAL', 'PAYEN', 'WALKER'] }],
   ['osram-neolux', { headers: ['EAN', 'SHORT CODE', 'MINIMUM ORDER QUANTITY', 'BRAND', 'PRICE_EUR'],
-    code: 'SHORT CODE', moq: 'MINIMUM ORDER QUANTITY', inferredBrandColumn: 3, brands: ['OSRAM', 'NEOLUX'] }],
+    code: 'SHORT CODE', moq: 'MINIMUM ORDER QUANTITY', inferredBrandColumn: 3, reportMissingCode: true, brands: ['OSRAM', 'NEOLUX'] }],
   ['total-elf', { headers: ['MATERIAL CODE', 'MATERIAL DESCRIPTION', 'LITERS', 'PRICE_EUR', 'BRAND'],
     code: 'MATERIAL CODE', inferredBrandColumn: 4, brands: ['TOTAL', 'ELF'] }],
   ['spidan-lobro', { headers: ['SPIDAN', 'LOBRO', 'DESCRIPTION', 'UNIT', 'PRICE_EUR'],

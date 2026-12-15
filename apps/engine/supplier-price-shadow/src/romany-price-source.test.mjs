@@ -76,12 +76,16 @@ test('OSRAM and NEOLUX bind the verified unlabelled brand column and retain the 
     ['EAN', 'Short Code', 'Minimum Order Quantity', null, 'PRICE_EUR'],
     ['400831', '0001', 2, 'OSRAM', 8.25],
     ['400832', '0002', 3, 'NEOLUX', 9.25],
+    ['400833', null, 2, 'OSRAM', 1.25],
   ]);
   const file = join(root, 'source.xlsx');
   await workbook.xlsx.writeFile(file);
   const outputDirectory = join(root, 'review');
-  await prepareRomanyWorkbook(file, { brand: source.brand, sourceDate: '2026-12-10', outputDirectory, profile: source.profile });
+  const result = await prepareRomanyWorkbook(file, { brand: source.brand, sourceDate: '2026-12-10', outputDirectory, profile: source.profile });
+  assert.equal(result.invalidRows, 1);
+  assert.equal(result.requiresReview, true);
   assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n0001,8.25,2\n');
+  assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /,4,missing_product_code/);
 });
 
 test('all sheets are scanned and competing prices retain both source locations', async t => {
