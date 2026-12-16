@@ -40,6 +40,20 @@ function verifiedSource(){
     : createSharedPreparedSource({supabaseUrl:SUPABASE_URL,serviceRoleKey:SERVICE_ROLE_KEY,commercialFields:COMMERCIAL_FIELDS,partUploadConcurrency:PREPARED_PART_UPLOAD_CONCURRENCY});
 }
 
+async function withVerifiedSource(releaseId,run){
+  const source=verifiedSource();
+  try {
+    return await run(source);
+  } finally {
+    try {
+      const removed = await source.close?.();
+      if(removed)console.log(JSON.stringify({stage:'supplier-price-local-source',status:'cleaned',releaseId}));
+    } catch {
+      console.error(JSON.stringify({stage:'supplier-price-local-source',status:'cleanup_failed',releaseId}));
+    }
+  }
+}
+
 function requireVerifiedMode() {
   const productionOperatorRecovery = process.argv[2] === "--operator-recover-production";
   if(process.env.SUPPLIER_PRICE_VERIFIED_HANDOFF_ENABLED !== "1" || !PERSIST_SHADOW_ROWS
@@ -233,8 +247,9 @@ const verifiedRecoveryWorkflow=DBOS.registerWorkflow(createVerifiedReleaseWorkfl
 const verifiedPartitionedWorkflow=DBOS.registerWorkflow(async input=>{
   requireVerifiedMode();
   if(!SHARED_PREPARED)throw Error('SHARED_PREPARED_DISABLED');
-  const source=verifiedSource();
-  return createPartitionedVerifiedWorkflow({DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE})(input);
+  return withVerifiedSource(input.releaseId,source=>createPartitionedVerifiedWorkflow({
+    DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,
+  })(input));
 },{name:'supplier-price-verified-release-v4'});
 
 // v5 never stores normalized row arrays in DBOS. Keep v2/v4 registrations and
@@ -242,16 +257,18 @@ const verifiedPartitionedWorkflow=DBOS.registerWorkflow(async input=>{
 const verifiedCompactWorkflow=DBOS.registerWorkflow(async input=>{
   requireVerifiedMode();
   if(!COMPACT_HISTORY||!SHARED_PREPARED)throw Error('COMPACT_HISTORY_DISABLED');
-  const source=verifiedSource();
-  return createCompactVerifiedWorkflow({DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE})(input);
+  return withVerifiedSource(input.releaseId,source=>createCompactVerifiedWorkflow({
+    DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,
+  })(input));
 },{name:'supplier-price-verified-release-v5'});
 // Derive the commercial registration from the same version contract used by
 // dispatch, history drain and failure observation. v5 history stays unchanged.
 const verifiedCommercialWorkflow=DBOS.registerWorkflow(async input=>{
   requireVerifiedMode();
   if(!COMMERCIAL_FIELDS||!COMPACT_HISTORY||!SHARED_PREPARED)throw Error('COMMERCIAL_FIELDS_DISABLED');
-  const source=verifiedSource();
-  return createCompactVerifiedWorkflow({DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,commercialFields:true})(input);
+  return withVerifiedSource(input.releaseId,source=>createCompactVerifiedWorkflow({
+    DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,commercialFields:true,
+  })(input));
 },{name:verifiedWorkflowVersion({compact:true,sharedPrepared:true,commercialFields:true}).workflowName});
 const selectedVerifiedWorkflow=COMMERCIAL_FIELDS?verifiedCommercialWorkflow:COMPACT_HISTORY?verifiedCompactWorkflow:SHARED_PREPARED?verifiedPartitionedWorkflow:verifiedRecoveryWorkflow;
 
@@ -303,10 +320,10 @@ async function main() {
       // Use a new, explicit operator identity so the verified SQL lease RPC
       // can reclaim only the expired batch for this exact handoff. This path
       // never publishes commercial data.
-      const result = await runDirectVerifiedRelease({
-        rpc:callRpc, source:verifiedSource(),
+      const result = await withVerifiedSource(releaseId,source=>runDirectVerifiedRelease({
+        rpc:callRpc, source,
         commercialFields:COMMERCIAL_FIELDS,releaseId, handoffId, workerId:`operator-recovery:${process.pid}`, batchSize:BATCH_SIZE,
-      });
+      }));
       console.log(JSON.stringify({mode:'direct-operator-recovery',releaseId,handoffId,result,published:false}));
       return;
     }

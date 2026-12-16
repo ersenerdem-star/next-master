@@ -23,7 +23,6 @@ import { SUPPLIER_SOURCE_COMPATIBILITY_POLICY, SUPPLIER_SOURCE_COMMERCIAL_POLICY
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA=/^[0-9a-f]{64}$/;
 const MAX_SOURCE_BYTES=1024*1024*1024;
-const states=new Map();
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const first=value=>Array.isArray(value)?value[0]:value;
 const positive=(value,max)=>Number.isSafeInteger(value)&&value>0&&value<=max;
@@ -47,12 +46,17 @@ async function downloadSource({origin,key,bucket,path,expectedBytes,expectedSha,
   const file=join(dir,/\.xlsx$/i.test(path)?'source.xlsx':'source.csv');
   const hash=createHash('sha256'); let bytes=0;
   const input=typeof response.body.getReader==='function'?Readable.fromWeb(response.body):response.body;
-  await pipeline(input,new Transform({transform(chunk,_encoding,done){
-    bytes+=chunk.length; if(bytes>expectedBytes){done(Error('LOCAL_STREAM_SOURCE_TOO_LARGE'));return;}
-    hash.update(chunk); done(null,chunk);
-  }}),createWriteStream(file,{flags:'wx',mode:0o600}));
-  if(bytes!==expectedBytes||hash.digest('hex')!==expectedSha){await rm(dir,{recursive:true,force:true});throw Error('LOCAL_STREAM_SOURCE_MISMATCH');}
-  return {dir,file};
+  try {
+    await pipeline(input,new Transform({transform(chunk,_encoding,done){
+      bytes+=chunk.length; if(bytes>expectedBytes){done(Error('LOCAL_STREAM_SOURCE_TOO_LARGE'));return;}
+      hash.update(chunk); done(null,chunk);
+    }}),createWriteStream(file,{flags:'wx',mode:0o600}));
+    if(bytes!==expectedBytes||hash.digest('hex')!==expectedSha)throw Error('LOCAL_STREAM_SOURCE_MISMATCH');
+    return {dir,file};
+  } catch (error) {
+    await rm(dir,{recursive:true,force:true});
+    throw error;
+  }
 }
 
 async function recordCompatibility({origin,key,release,commercialFields,fetchImpl}){
@@ -67,7 +71,7 @@ async function recordCompatibility({origin,key,release,commercialFields,fetchImp
     throw Error('LOCAL_STREAM_COMPATIBILITY_UNCONFIRMED');
 }
 
-async function prepareSource({origin,key,release,batchSize,commercialFields,fetchImpl}){
+async function prepareSource({origin,key,release,batchSize,commercialFields,fetchImpl,states}){
   validateRelease(release,batchSize);
   const cached=[...states.values()].find(s=>s.release.id===release.id&&s.batchSize===batchSize&&s.commercialFields===commercialFields);
   if(cached)return cached.receipt;
@@ -133,15 +137,22 @@ async function readRows(state,claim){
 export function createLocalStreamSource({supabaseUrl,serviceRoleKey,fetchImpl=fetch,commercialFields=false}={}){
   const origin=new URL(String(supabaseUrl||''));
   if(origin.protocol!=='https:'||!serviceRoleKey||typeof fetchImpl!=='function')throw Error('LOCAL_STREAM_CONFIG_INVALID');
+  const states=new Map();
   return {
-    async prepare({release,batchSize}){return prepareSource({origin:origin.origin,key:serviceRoleKey,release,batchSize,commercialFields,fetchImpl});},
+    async prepare({release,batchSize}){return prepareSource({origin:origin.origin,key:serviceRoleKey,release,batchSize,commercialFields,fetchImpl,states});},
     async scan({release,claim,batchSize,receipt}){
       let state=states.get(receipt?.sha256);
-      if(!state){await prepareSource({origin:origin.origin,key:serviceRoleKey,release,batchSize,commercialFields,fetchImpl});state=states.get(receipt?.sha256);}
+      if(!state){await prepareSource({origin:origin.origin,key:serviceRoleKey,release,batchSize,commercialFields,fetchImpl,states});state=states.get(receipt?.sha256);}
       if(!state)throw Error('LOCAL_STREAM_STATE_MISSING');
       return readRows(state,claim);
     },
+    async close(){
+      const removed = states.size;
+      for(const [checksum,state] of states){
+        await rm(state.dir,{recursive:true,force:true});
+        states.delete(checksum);
+      }
+      return removed;
+    },
   };
 }
-
-export async function clearLocalStreamSources(){for(const state of states.values())await rm(state.dir,{recursive:true,force:true}).catch(()=>{});states.clear();}
