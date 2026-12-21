@@ -44,7 +44,13 @@ export function planSupplierCatalogEnrichment({existing={},incoming={},phase='fi
    if(phase==='official'){
     if(!blank(previous)&&(typeof previous!=='object'||Array.isArray(previous)))continue;
     const existingMeasurements=previous&&typeof previous==='object'?previous:{};
-    const additions=Object.entries(value).filter(([key,measurement])=>
+    const observations=Object.entries(value);
+    if(observations.some(([key,measurement])=>measurement!=null&&Object.hasOwn(existingMeasurements,key)&&
+     existingMeasurements[key]!=null&&!same(existingMeasurements[key],measurement))){
+     issue(field,'MEASUREMENT_CONFLICT');
+     continue;
+    }
+    const additions=observations.filter(([key,measurement])=>
      measurement!=null&&(!Object.hasOwn(existingMeasurements,key)||existingMeasurements[key]==null));
     if(!additions.length)continue;
     value={...existingMeasurements,...Object.fromEntries(additions)};

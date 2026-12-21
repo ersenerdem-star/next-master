@@ -10,11 +10,19 @@ const plan = (previous, incoming, phase = 'official') => planSupplierCatalogEnri
 
 test('official enrichment adds missing measurements and preserves populated keys', () => {
   const previous = { diameter_mm: 83, thickness_mm: null, height_mm: 0 };
-  const incoming = { diameter_mm: 82, thickness_mm: 0.8, height_mm: 9, length_mm: null };
+  const incoming = { diameter_mm: 83, thickness_mm: 0.8, height_mm: 0, length_mm: null };
   assert.deepEqual(plan(previous, incoming).patch, {
     dimensions: { diameter_mm: 83, thickness_mm: 0.8, height_mm: 0 },
   });
   assert.deepEqual(previous, { diameter_mm: 83, thickness_mm: null, height_mm: 0 });
+});
+
+test('a conflicting known measurement blocks every measure on the product', () => {
+  const previous = { diameter_mm: 83 };
+  const result = plan(previous, { diameter_mm: 82, thickness_mm: 0.8 });
+  assert.deepEqual(result.patch, {});
+  assert.deepEqual(result.issues, [{ field: 'dimensions', code: 'MEASUREMENT_CONFLICT' }]);
+  assert.deepEqual(previous, { diameter_mm: 83 });
 });
 
 test('official enrichment treats empty observations and replays as no-ops', () => {
