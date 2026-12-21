@@ -31,7 +31,7 @@ export function planSupplierCatalogEnrichment({existing={},incoming={},phase='fi
    if(typeof value!=='string'||value.length>12000){issue(field,'INVALID_FIELD_VALUE');continue;}
    const merged=mergeCatalogIdentifiers(previous,value);if(!same(merged,previous)&&merged)patch[field]=merged;continue;
   }
-  if(phase==='official'&&!blank(previous))continue; // Official completion never replaces a supplied value.
+  if(phase==='official'&&field!=='dimensions'&&!blank(previous))continue;
   if(field==='origin'){
    value=origin(value);if(!/^[A-Z]{2}$/.test(value)){issue(field,'INVALID_ORIGIN');continue;}
   }else if(field==='hs_code'){
@@ -41,7 +41,16 @@ export function planSupplierCatalogEnrichment({existing={},incoming={},phase='fi
   }else if(field==='dimensions'){
    if(typeof value==='string'){try{const parsed=JSON.parse(value);value=parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{source_text:value};}catch{value={source_text:value};}}
    if(!value||typeof value!=='object'||Array.isArray(value)){issue(field,'INVALID_DIMENSIONS');continue;}
-   value={...(previous&&typeof previous==='object'?previous:{}),...value};
+   if(phase==='official'){
+    if(!blank(previous)&&(typeof previous!=='object'||Array.isArray(previous)))continue;
+    const existingMeasurements=previous&&typeof previous==='object'?previous:{};
+    const additions=Object.entries(value).filter(([key,measurement])=>
+     measurement!=null&&(!Object.hasOwn(existingMeasurements,key)||existingMeasurements[key]==null));
+    if(!additions.length)continue;
+    value={...existingMeasurements,...Object.fromEntries(additions)};
+   }else{
+    value={...(previous&&typeof previous==='object'?previous:{}),...value};
+   }
   }else if(typeof value!=='string'||value.length>12000){issue(field,'INVALID_FIELD_VALUE');continue;}
   if(same(value,previous))continue;
   if(field==='ean'&&!blank(previous)){issue(field,'EAN_CONFLICT');continue;}
