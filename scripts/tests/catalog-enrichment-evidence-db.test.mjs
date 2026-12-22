@@ -129,3 +129,59 @@ test('scalar writer holds invalid and cross-brand duplicate GTINs with provenanc
   assert.deepEqual((await audit(db)).rows.map(r=>[r.outcome,r.source_reference]),
     [['conflict',document],['invalid',document],['applied',document]]);
 });
+
+test('Victor Reinz completion processes verified existing cards independently and preserves current values', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  await db.exec(`
+    create table catalog_product_source_records (
+      id uuid default gen_random_uuid(), organization_id uuid, catalog_product_id uuid,
+      source_key text, source_url text, source_product_id text, source_product_type text,
+      payload_fingerprint text, unique (organization_id,catalog_product_id,source_key,payload_fingerprint)
+    );
+    create table catalog_product_relations (
+      organization_id uuid, catalog_product_id uuid, relation_type text, related_brand text,
+      related_product_code text, source_record_id uuid, relation_fingerprint text
+    );
+    create function apply_catalog_provider_enrichment_protocol(jsonb,text,text) returns jsonb
+    language sql as $$ select jsonb_build_object(
+      'scalar', apply_catalog_product_enrichment_guarded($1,$2,$3),
+      'dimensions', apply_catalog_product_dimensions_guarded_bulk($1,$2,$3)
+    ) $$;
+  `);
+  await db.exec(await migration('20261222113029_victor_reinz_existing_catalog_completion'));
+  await db.query("insert into brands (id, organization_id, name) values ($1, $2, 'Victor Reinz')", [brand, org]);
+  await db.query("update catalog_products set description_tr = 'Mevcut ürün adı', oem_no = '12345' where id = $1", [product]);
+  const publisher = "https://www.victorreinz.com/EN/Catalog/PDF-Catalog.aspx";
+  const input = {
+    product_id: product,
+    product_code: code,
+    fields: { description: 'Oil seal', oem_no: '54321', vehicle: 'Verified vehicle' },
+    evidence: { description: publisher, oem_no: publisher, vehicle: [publisher, publisher + '#page=22'] },
+  };
+  const fill = card => one(db, 'select complete_victor_reinz_existing_catalog($1,$2::jsonb) as result',
+    [org, JSON.stringify([card])]);
+  const first = (await fill(input)).result;
+  assert.equal(first.processed_cards, 1);
+  assert.equal(first.skipped_fields, 2);
+  assert.deepEqual(await one(db, 'select description,description_tr,oem_no,vehicle from catalog_products where id=$1', [product]),
+    { description: null, description_tr: 'Mevcut ürün adı', oem_no: '12345', vehicle: 'Verified vehicle' });
+  assert.equal((await fill(input)).result.skipped_fields, 3);
+  const events = (await audit(db)).rows;
+  assert.equal(events.length, 1);
+  assert.equal(events[0].field_name, 'vehicle');
+  assert.equal(events[0].source_reference, publisher + ' | ' + publisher + '#page=22');
+  await assert.rejects(fill({...input, product_id: otherProduct}), /does not exist/);
+  await assert.rejects(fill({...input, evidence: {...input.evidence, vehicle: 'https://spareto.com/product'}}), /Invalid Victor Reinz/);
+  assert.deepEqual(await one(db, "select has_function_privilege('anon','complete_victor_reinz_existing_catalog(uuid,jsonb)','execute') as allowed"),
+    { allowed: false });
+  const linkedCode = '81-11111-10';
+  const replacement = {...input, fields: { replacement_code: linkedCode }, evidence: {replacement_code: publisher}};
+  assert.equal((await fill(replacement)).result.replacement_links, 0);
+  await db.query('insert into catalog_products(id,organization_id,brand_id,product_code) values($1,$2,$3,$4)',
+    [otherProduct, org, brand, linkedCode]);
+  assert.equal((await fill(replacement)).result.replacement_links, 1);
+  assert.equal((await fill(replacement)).result.replacement_links, 0);
+  assert.deepEqual(await one(db, 'select relation_type,related_product_code from catalog_product_relations'),
+    { relation_type: 'replaced_by', related_product_code: linkedCode });
+});
