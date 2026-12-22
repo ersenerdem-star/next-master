@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
-import { hasPublishedContent, leyoFolderUrl, selectLeyoWorkbook } from './leyo-price-watch.mjs';
+import { discoverLeyoBrands, hasPublishedContent, leyoFolderUrl, selectLeyoWorkbook } from './leyo-price-watch.mjs';
 import { prepareRomanyImpact } from './romany-price-impact.mjs';
 
 test('recognizes only the newest unambiguous Scania workbook at the folder root', () => {
@@ -35,6 +35,21 @@ test('keeps Leyo groups and similarly named passenger and truck lists in their o
   assert.equal(selectLeyoWorkbook(entries, 'Hyundai&Kia').entry, entries[2]);
   assert.equal(selectLeyoWorkbook(entries, 'VAG').entry, vag);
   assert.throws(() => selectLeyoWorkbook(entries, 'Kia'), /LEYO_SCANNED_FILE_UNCLEAR/);
+});
+
+test('discovers new brands in PriceLists and ignores root and SpecialOffer workbooks', () => {
+  const file = path => ({ path, uncompressedSize: 100 });
+  const current = file('PriceLists/Ford_2026-12-21.xlsx');
+  const entries = [
+    file('Ford_2026-12-24.xlsx'), current, file('PriceLists/Chery_2026-12-21.xlsx'),
+    file('PriceLists/Geely_2026-12-21.xlsx'), file('PriceLists/Ford_2026-12-20.xlsx'),
+    file('SpecialOffer/Ford_2026-12-26.xlsx'), file('PriceLists/nested/Toyota_2026-12-21.xlsx'),
+  ];
+  assert.deepEqual(discoverLeyoBrands(entries), ['Ford', 'Chery', 'Geely']);
+  assert.equal(selectLeyoWorkbook(entries, 'Ford').entry, current);
+  assert.throws(() => selectLeyoWorkbook([...entries, file('PriceLists/FORD_2026-12-21.xlsx')], 'Ford'),
+    /LEYO_SCANNED_FILE_UNCLEAR/);
+  assert.throws(() => selectLeyoWorkbook(entries, 'Toyota'), /LEYO_SCANNED_FILE_UNCLEAR/);
 });
 
 test('a newer workbook with identical published prices does not require a second upload', () => {

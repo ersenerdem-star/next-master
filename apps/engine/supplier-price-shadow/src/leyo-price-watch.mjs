@@ -17,6 +17,7 @@ import { runDailySupplierSource } from './supplier-daily-source.mjs';
 
 const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
+const stagingOrganization = 'b0000000-0000-4000-8000-000000000001';
 const supplier = leyoScaniaTargets.get('scania').supplier;
 const additionalBrands = [
   ['aston-martin', 'Aston Martin', '585e4d3e-3ec1-5671-a01a-97056e933fa0'],
@@ -81,13 +82,37 @@ export function leyoFolderUrl(raw) {
   return url;
 }
 
+function priceListEntries(entries) {
+  const hasPriceLists = entries.some(entry => /^(?:\/)?PriceLists(?:\/|$)/i.test(entry.path));
+  return entries.flatMap(entry => {
+    const path = entry.path.replace(/^\//, '');
+    const match = (hasPriceLists ? /^PriceLists\/([^/\\]+)$/i : /^([^/\\]+)$/).exec(path);
+    return match ? [{ entry, filename: match[1] }] : [];
+  });
+}
+
+function workbookIdentity(filename) {
+  const match = /^([^/\\]+)_(\d{4}-\d{2}-\d{2})\.xlsx$/i.exec(filename);
+  if (!match) return null;
+  const [, brand, date] = match;
+  if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
+  return { brand, date };
+}
+
+export function discoverLeyoBrands(entries) {
+  const brands = new Map();
+  for (const { filename } of priceListEntries(entries)) {
+    const identity = workbookIdentity(filename);
+    if (identity) brands.set(identity.brand.toUpperCase(), identity.brand);
+  }
+  return [...brands.values()];
+}
+
 export function selectLeyoWorkbook(entries, brand) {
-  const found = entries.flatMap(entry => {
-    const match = /^([^/\\]+)_(\d{4}-\d{2}-\d{2})\.xlsx$/i.exec(entry.path);
-    if (!match || match[1].toUpperCase() !== brand.toUpperCase()) return [];
-    const [, , date] = match;
-    if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return [];
-    return [{ entry, date }];
+  const found = priceListEntries(entries).flatMap(({ entry, filename }) => {
+    const identity = workbookIdentity(filename);
+    if (identity?.brand.toUpperCase() !== brand.toUpperCase()) return [];
+    return [{ entry, date: identity.date }];
   }).sort((a, b) => b.date.localeCompare(a.date));
   if (!found.length || found[1]?.date === found[0].date) throw Error('LEYO_SCANNED_FILE_UNCLEAR');
   if (found[0].entry.uncompressedSize > maxWorkbook || found[0].entry.uncompressedSize <= 0) throw Error('LEYO_FILE_SIZE');
@@ -165,8 +190,8 @@ async function getBaselineReader(slug, requestStage, signal) {
   return source;
 }
 
-async function getBaseline(slug, source, manifest) {
-  const firstList = sources.get(slug)?.allowFirstList &&
+async function getBaseline(slug, source, manifest, target = sources.get(slug)) {
+  const firstList = target?.allowFirstList &&
     manifest.version === 'first-' + slug && manifest.kind === 'first' && manifest.rowCount === 0;
   const published = /^p-[0-9a-f-]{36}$/.test(manifest.version ?? '') && manifest.kind === 'published' &&
     Number.isSafeInteger(manifest.rowCount) && manifest.rowCount > 0 && manifest.rowCount <= 3_000_000;
@@ -202,6 +227,47 @@ async function getBaseline(slug, source, manifest) {
   return { slug, manifest, body: new Blob([gzipSync(lines.join(''))]), manualCodes };
 }
 
+function discoveredSource(brand, catalogBrands) {
+  if (!/^[a-z0-9]+(?:[ &.-]+[a-z0-9]+)*$/i.test(brand) || brand.length > 80) return null;
+  const key = brand.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const matching = catalogBrands.filter(item =>
+    item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') === key);
+  if (matching.length !== 1 || matching[0].name.toUpperCase() !== brand.toUpperCase()) return null;
+  return [`discovered-${key}`, { name: matching[0].name, supplier, brand: matching[0].id, allowFirstList: true }];
+}
+
+async function scanArchive(env, archive, root, signal, concurrency = 1) {
+  const discovered = discoverLeyoBrands(archive.files);
+  if (!discovered.length) throw Error('LEYO_NO_PRICE_LISTS');
+  const known = new Map([...sources].map(source => [source[1].name.toUpperCase(), source]));
+  const catalogBrands = discovered.some(brand => !known.has(brand.toUpperCase()))
+    ? await stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal)(
+      `/rest/v1/brands?organization_id=eq.${stagingOrganization}&select=id,name`)
+    : [];
+  let failed = false;
+  const pending = discovered.entries();
+  async function consume() {
+    for (const [, brand] of pending) {
+      signal.throwIfAborted();
+      const resolved = known.get(brand.toUpperCase()) ?? discoveredSource(brand, catalogBrands);
+      if (!resolved) {
+        log('needs_attention', { brand, error: 'LEYO_CATALOG_BRAND_UNCONFIRMED' });
+        failed = true;
+        continue;
+      }
+      const [slug, target] = resolved;
+      try {
+        await prepareSource({ slug, target, archive, env, root, signal: AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]) });
+      } catch (error) {
+        log('needs_attention', { brand: target.name, error: errorCode(error) });
+        failed = true;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, consume));
+  if (failed) throw Error('LEYO_PRICE_LISTS_NEED_ATTENTION');
+}
+
 async function collect(env, url, root, signal) {
   const scratchLocation = tmpdir();
   const free = await statfs(scratchLocation);
@@ -211,14 +277,7 @@ async function collect(env, url, root, signal) {
     const archivePath = join(scratch, 'folder.zip');
     await downloadFolder(url, archivePath, AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]));
     const archive = await unzipper.Open.file(archivePath);
-    for (const [slug, target] of sources) {
-      signal.throwIfAborted();
-      try {
-        await prepareSource({ slug, target, archive, env, root, signal: AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]) });
-      } catch (error) {
-        log('needs_attention', { brand: target.name, error: errorCode(error) });
-      }
-    }
+    await scanArchive(env, archive, root, signal);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -285,7 +344,7 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
     await rememberPublished(snapshot, manifest);
     return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
   }
-  const suppliedBaseline = await getBaseline(slug, productionReader, manifest);
+  const suppliedBaseline = await getBaseline(slug, productionReader, manifest, target);
   if (receipt.candidateRows === manifest.rowCount && !receipt.requiresReview &&
       await matchesPublishedPrices(slug, snapshot, receipt, suppliedBaseline, signal)) {
     await rememberLatest();
@@ -341,11 +400,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     process.exit(0);
   }
-  const url = leyoFolderUrl(env.LEYO_DROPBOX_URL);
   const controller = new AbortController();
   process.once('SIGTERM', () => controller.abort());
   process.once('SIGINT', () => controller.abort());
-  const scan = () => collect(env, url, resolve(env.LEYO_SOURCE_DIRECTORY), controller.signal);
+  const root = resolve(env.LEYO_SOURCE_DIRECTORY);
+  const archiveArg = process.argv.indexOf('--archive');
+  const scan = archiveArg === -1
+    ? () => collect(env, leyoFolderUrl(env.LEYO_DROPBOX_URL), root, controller.signal)
+    : async () => {
+      if (!process.argv.includes('--once') || !process.argv[archiveArg + 1]) throw Error('LEYO_LOCAL_ARCHIVE_REQUIRES_ONCE');
+      await scanArchive(env, await unzipper.Open.file(resolve(process.argv[archiveArg + 1])), root, controller.signal, 3);
+    };
   if (process.argv.includes('--once')) {
     try { await scan(); }
     catch (error) { if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) }); }
