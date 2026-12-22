@@ -236,7 +236,7 @@ function discoveredSource(brand, catalogBrands) {
   return [`discovered-${key}`, { name: matching[0].name, supplier, brand: matching[0].id, allowFirstList: true }];
 }
 
-async function scanArchive(env, archive, root, signal, concurrency = 1) {
+async function scanArchive(env, archive, root, signal) {
   const discovered = discoverLeyoBrands(archive.files);
   if (!discovered.length) throw Error('LEYO_NO_PRICE_LISTS');
   const known = new Map([...sources].map(source => [source[1].name.toUpperCase(), source]));
@@ -245,26 +245,22 @@ async function scanArchive(env, archive, root, signal, concurrency = 1) {
       `/rest/v1/brands?organization_id=eq.${stagingOrganization}&select=id,name`)
     : [];
   let failed = false;
-  const pending = discovered.entries();
-  async function consume() {
-    for (const [, brand] of pending) {
-      signal.throwIfAborted();
-      const resolved = known.get(brand.toUpperCase()) ?? discoveredSource(brand, catalogBrands);
-      if (!resolved) {
-        log('needs_attention', { brand, error: 'LEYO_CATALOG_BRAND_UNCONFIRMED' });
-        failed = true;
-        continue;
-      }
-      const [slug, target] = resolved;
-      try {
-        await prepareSource({ slug, target, archive, env, root, signal: AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]) });
-      } catch (error) {
-        log('needs_attention', { brand: target.name, error: errorCode(error) });
-        failed = true;
-      }
+  for (const brand of discovered) {
+    signal.throwIfAborted();
+    const resolved = known.get(brand.toUpperCase()) ?? discoveredSource(brand, catalogBrands);
+    if (!resolved) {
+      log('needs_attention', { brand, error: 'LEYO_CATALOG_BRAND_UNCONFIRMED' });
+      failed = true;
+      continue;
+    }
+    const [slug, target] = resolved;
+    try {
+      await prepareSource({ slug, target, archive, env, root, signal: AbortSignal.any([signal, AbortSignal.timeout(12 * 60_000)]) });
+    } catch (error) {
+      log('needs_attention', { brand: target.name, error: errorCode(error) });
+      failed = true;
     }
   }
-  await Promise.all(Array.from({ length: concurrency }, consume));
   if (failed) throw Error('LEYO_PRICE_LISTS_NEED_ATTENTION');
 }
 
@@ -409,7 +405,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     ? () => collect(env, leyoFolderUrl(env.LEYO_DROPBOX_URL), root, controller.signal)
     : async () => {
       if (!process.argv.includes('--once') || !process.argv[archiveArg + 1]) throw Error('LEYO_LOCAL_ARCHIVE_REQUIRES_ONCE');
-      await scanArchive(env, await unzipper.Open.file(resolve(process.argv[archiveArg + 1])), root, controller.signal, 3);
+      await scanArchive(env, await unzipper.Open.file(resolve(process.argv[archiveArg + 1])), root, controller.signal);
     };
   if (process.argv.includes('--once')) {
     try { await scan(); }
