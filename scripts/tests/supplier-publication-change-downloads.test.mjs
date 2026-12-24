@@ -49,6 +49,9 @@ test('publication changes use the actual previous release and keep code text', a
         ('${release}',10002,'00001234567890123456','00001234567890123456',3.3,'EUR','accepted');
     `);
     await db.exec(await readFile(new URL('../../supabase/migrations/20261224114500_supplier_publication_change_downloads.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../../supabase/migrations/20261224115900_supplier_publication_change_page_permissions.sql', import.meta.url), 'utf8'));
+    await db.exec('set role service_role');
+    await assert.rejects(db.query('select * from supplier_price_release_rows'), /permission denied/);
     assert.deepEqual(await changesPage('changed', 0), {cursor: 5000, rows: []});
     assert.deepEqual((await changesPage('changed', 5000)).rows, [{code:'0008', oldPrice:5, oldCurrency:'EUR', price:5, currency:'USD'}]);
     assert.deepEqual((await changesPage('changed', 10000)).rows, [{code:'0012', oldPrice:10, oldCurrency:'EUR', price:12.7, currency:'EUR'}]);
