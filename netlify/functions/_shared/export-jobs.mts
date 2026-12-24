@@ -1616,6 +1616,39 @@ export async function startSupplierPriceListExport(
   return { job, cached: false };
 }
 
+type SupplierPriceChangeScope = {
+  releaseId: string;
+  previousReleaseId: string | null;
+  supplierName: string;
+  brandName: string;
+  sourceDate: string;
+  totalRows: number;
+};
+
+export async function startSupplierPriceChangeExport(
+  supabaseUrl: string, serviceRoleKey: string, caller: AppCaller, releaseId: string, kind: string,
+) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(releaseId) || !["added", "changed"].includes(kind)) {
+    throw new Error("Invalid publication or price change report.");
+  }
+  const publication = await rpcJson<SupplierPriceChangeScope | null>(supabaseUrl, serviceRoleKey, "get_supplier_publication_change_scope", {
+    input_organization_id: caller.organizationId, input_release_id: releaseId,
+  });
+  if (publication?.releaseId !== releaseId || !Number.isSafeInteger(publication.totalRows) || publication.totalRows <= 0) {
+    throw new Error("Published price list not found for this organization.");
+  }
+  const exportType = "supplier_price_changes";
+  const scope = { ...publication, kind, schemaVersion: 1 };
+  const cacheKey = hashObject({ exportType, organizationId: caller.organizationId, scope });
+  const reusable = await findReusableExportJob(supabaseUrl, serviceRoleKey, caller.organizationId, exportType, cacheKey);
+  if (reusable) return reusable;
+  const job = await insertExportJob(supabaseUrl, serviceRoleKey, {
+    organizationId: caller.organizationId, requestedBy: caller.id, audience: "admin", exportType, scope,
+    cacheKey, dataVersion: releaseId, progressMessage: "Queued publication changes export.",
+  });
+  return { job, cached: false };
+}
+
 export async function runAdminPriceListExportJob(
   supabaseUrl: string,
   serviceRoleKey: string,
@@ -1914,7 +1947,7 @@ async function fetchSupplierPriceExportPage(input: {
   return payload as SupplierPriceExportPageRow[];
 }
 
-type RemainingAdminExportType = "supplier_price_list" | "catalog_export" | "catalog_master";
+type RemainingAdminExportType = "supplier_price_list" | "catalog_export" | "catalog_master" | "supplier_price_changes";
 
 async function appendCatalogMasterSupplierOffers(writer: StreamingExportWriter, supabaseUrl: string, serviceRoleKey: string,
   organizationId: string, brandId: string, page: CatalogMasterExportWorkbookRow[], includeNotes: boolean) {
@@ -1968,6 +2001,41 @@ function compareExportCursor(left: readonly [string, string | null], right: read
     || Buffer.compare(Buffer.from(left[1] || "", "utf8"), Buffer.from(right[1] || "", "utf8"));
 }
 
+async function appendSupplierPriceChangeRows(
+  supabaseUrl: string, serviceRoleKey: string, job: ExportJobRow, writer: StreamingExportWriter,
+  reportProgress: (scanned: number, total: number, rows: number) => Promise<unknown>,
+) {
+  const scope = job.scope || {};
+  const total = Number(scope.totalRows);
+  if (!scope.releaseId || !Number.isSafeInteger(total) || total <= 0 || !["added", "changed"].includes(String(scope.kind))) {
+    throw new Error("Invalid publication change export scope.");
+  }
+  let scanned = 0;
+  let rowCount = 0;
+  while (scanned < total) {
+    const page = await rpcJson<{ cursor: number; rows: Array<{
+      code: string; oldPrice: number | null; oldCurrency: string | null; price: number; currency: string;
+    }> }>(supabaseUrl, serviceRoleKey, "get_supplier_publication_change_page", {
+      input_organization_id: job.organization_id, input_release_id: scope.releaseId,
+      input_previous_release_id: scope.previousReleaseId ?? null, input_kind: scope.kind, input_after_row: scanned,
+    }, EXPORT_REQUEST_TIMEOUT_MS);
+    if (page?.cursor !== Math.min(scanned + 5000, total) || !Array.isArray(page.rows) || page.rows.length > page.cursor - scanned
+        || page.rows.some(row => typeof row.code !== "string" || !row.code || !Number.isFinite(row.price) || row.price <= 0
+          || (scope.kind === "changed" && (!Number.isFinite(row.oldPrice) || row.oldPrice === null || row.oldPrice <= 0)))) {
+      throw new Error("Invalid publication change export page.");
+    }
+    await writer.append(page.rows.map(row => [
+      row.code, String(scope.supplierName), String(scope.brandName),
+      ...(scope.kind === "changed" ? [row.oldPrice, row.oldCurrency] : []),
+      row.price, row.currency, String(scope.sourceDate),
+    ]));
+    scanned = page.cursor;
+    rowCount += page.rows.length;
+    await reportProgress(scanned, total, rowCount);
+  }
+  return rowCount;
+}
+
 async function runPagedRemainingAdminExportJob(
   supabaseUrl: string,
   serviceRoleKey: string,
@@ -1995,18 +2063,21 @@ async function runPagedRemainingAdminExportJob(
     const exportScope = String(scope.scope || "priced") === "catalog" ? "catalog" : "priced";
     const marginA = Number(scope.marginA ?? 0.1);
     const marginB = Number(scope.marginB ?? 0.15);
-    const format = exportType === "catalog_master" || (exportType === "catalog_export" && scope.format === "xlsx") ? "xlsx" : "csv";
-    if (!brandId || (exportType === "supplier_price_list" && !supplierId)) throw new Error("Export job is missing its supplier or brand scope.");
+    const changes = exportType === "supplier_price_changes";
+    const format = changes || exportType === "catalog_master" || (exportType === "catalog_export" && scope.format === "xlsx") ? "xlsx" : "csv";
+    if ((!changes && !brandId) || (exportType === "supplier_price_list" && !supplierId)) throw new Error("Export job is missing its supplier or brand scope.");
     const includeSupplierTerms = exportType === "supplier_price_list" && Number(scope.schemaVersion || 2) >= 3;
     const includeAllMasterOffers = exportType === "catalog_master" && Number(scope.schemaVersion || 0) >= 6;
     const includeSupplierOfferNotes = includeAllMasterOffers && Number(scope.schemaVersion || 0) >= 7;
     const includeQuantityTiers = exportType === "supplier_price_list" && isWahlerBrand(brandName) && Number(scope.schemaVersion) >= 4;
-    const headers = exportType === "supplier_price_list"
+    const headers = changes
+      ? ["Product_Code", "Supplier", "Brand", ...(scope.kind === "changed" ? ["Old_Price", "Old_Currency"] : []), "New_Price", "New_Currency", "Source_Date"]
+      : exportType === "supplier_price_list"
       ? ["Supplier", "Product_Code", "Brand", "Product_Name", "OEM_No", "Buy_Price_EUR", "Price_Date", "MOQ", "Order_Multiple", "Lead_Time_Days", "Notes", ...(includeSupplierTerms ? ["Stock_Qty", "Valid_To"] : []), ...(includeQuantityTiers ? ["Quantity_Buy_Prices_EUR"] : [])]
       : exportType === "catalog_export" ? CATALOG_EXPORT_HEADERS : CATALOG_MASTER_EXPORT_HEADERS;
     writer = format === "csv"
       ? await createCsvExportStream(headers, { bom: true })
-      : await createXlsxExportStream(headers, sanitizeSheetName(`${brandName} ${exportType === "catalog_master" ? "Master" : "Catalog"}`),
+      : await createXlsxExportStream(headers, changes ? (scope.kind === "changed" ? "Price changes" : "New products") : sanitizeSheetName(`${brandName} ${exportType === "catalog_master" ? "Master" : "Catalog"}`),
         includeAllMasterOffers ? { headers: [...CATALOG_MASTER_SUPPLIER_HEADERS, ...(includeSupplierOfferNotes ? ["Supplier_Notes"] : [])], sheetName: "Supplier Offers" } : undefined);
     let rowCount = 0;
     let totalCount: number | null = null;
@@ -2014,7 +2085,12 @@ async function runPagedRemainingAdminExportJob(
     let afterId: string | null = null;
     let previousCursor: readonly [string, string | null] | null = null;
     await patch({ progress_done: 0, progress_total: null, row_count: 0, progress_message: "Loading export rows in keyset batches.", error_message: null });
-    while (rowCount < CATALOG_EXPORT_MAX_ROWS) {
+    if (changes) {
+      rowCount = await appendSupplierPriceChangeRows(supabaseUrl, serviceRoleKey, job, writer,
+        (scanned, total, rows) => patch({ progress_done: scanned, progress_total: total, row_count: rows,
+          progress_message: "Comparing published supplier prices." }));
+      totalCount = rowCount;
+    } else while (rowCount < CATALOG_EXPORT_MAX_ROWS) {
       const pageSize = totalCount != null && totalCount > 10_000 ? 5_000 : 1_000;
       let sheetRows: unknown[][];
       let cursors: Array<readonly [string, string | null]>;
@@ -2079,8 +2155,8 @@ async function runPagedRemainingAdminExportJob(
       await patch({ progress_done: rowCount, progress_total: totalCount, row_count: rowCount, progress_message: `Prepared ${rowCount.toLocaleString("en-US")} / ${totalCount.toLocaleString("en-US")} export rows.` });
       if (rowCount === totalCount || sheetRows.length < pageSize) break;
     }
-    assertCompleteExport(rowCount, totalCount, CATALOG_EXPORT_MAX_ROWS);
-    const currentVersion = exportType === "supplier_price_list"
+    if (!changes) assertCompleteExport(rowCount, totalCount, CATALOG_EXPORT_MAX_ROWS);
+    const currentVersion = changes ? String(scope.releaseId) : exportType === "supplier_price_list"
       ? await getSupplierPriceExportDataVersion(supabaseUrl, serviceRoleKey, job.organization_id, supplierId, brandId)
       : exportType === "catalog_export"
         ? await getCatalogExportDataVersion(supabaseUrl, serviceRoleKey, job.organization_id, brandId, marketSegment)
@@ -2088,10 +2164,11 @@ async function runPagedRemainingAdminExportJob(
     if (!job.data_version || currentVersion !== job.data_version) throw new Error("Export source changed during preparation. Retry with a fresh snapshot.");
     const body = await writer.finish();
     const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
-    const stem = exportType === "supplier_price_list" ? `supplier-${supplierName}-${brandName}-${stamp}`
+    const stem = changes ? `${scope.kind === "changed" ? "fiyati-degisenler" : "yeni-urunler"}-${supplierName}-${brandName}-${scope.sourceDate}`
+      : exportType === "supplier_price_list" ? `supplier-${supplierName}-${brandName}-${stamp}`
       : exportType === "catalog_export" ? `catalog-${brandName}-${stamp}` : `master-${brandName}-${exportScope}-${stamp}`;
     const fileName = `${sanitizeDownloadFileName(stem)}.${format}`;
-    const folder = exportType === "supplier_price_list" ? "supplier-price" : exportType === "catalog_export" ? "catalog-export" : "catalog-master";
+    const folder = changes ? "supplier-price-changes" : exportType === "supplier_price_list" ? "supplier-price" : exportType === "catalog_export" ? "catalog-export" : "catalog-master";
     const attemptFolder = createHash("sha256").update(leaseStartedAt).digest("hex").slice(0, 24);
     const storagePath = `${job.organization_id}/${folder}/${job.cache_key}/${attemptFolder}/${fileName}`;
     const contentType = format === "csv" ? "text/csv" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -2128,6 +2205,10 @@ async function runPagedRemainingAdminExportJob(
     await stopHeartbeat().catch(() => {});
     await writer?.cleanup().catch((cleanupError) => console.error("failed to clean export temp file", cleanupError));
   }
+}
+
+export async function runSupplierPriceChangeExportJob(supabaseUrl: string, serviceRoleKey: string, jobId: string) {
+  return runPagedRemainingAdminExportJob(supabaseUrl, serviceRoleKey, jobId, "supplier_price_changes");
 }
 
 export async function runSupplierPriceListExportJob(supabaseUrl: string, serviceRoleKey: string, jobId: string) {

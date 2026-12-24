@@ -1,3 +1,4 @@
+import {SupplierPriceChangeDownloads} from './SupplierPriceChangeDownloads';
 import {SupplierSourceValidationReport} from './SupplierSourceValidationReport';
 import React,{useState} from 'react';
 import {SupplierCatalogEnrichmentStatus} from './SupplierCatalogEnrichmentStatus';
@@ -66,7 +67,7 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
         {expanded===row.id?(tr?'İncelemeyi kapat':'Close review'):(state==='active'||state==='previous_publication'?(tr?'Yayın ayrıntıları':'Publication details')
           :state==='cancelled'?(tr?'Yükleme ayrıntıları':'Upload details'):(tr?'İncele ve yayınla':'Review and publish'))}
       </Button>:null}
-      {actionsEnabled&&expanded===row.id?<><SupplierReleaseActionPanel releaseId={row.id} tr={tr} onChanged={onChanged}/><SupplierCatalogEnrichmentStatus releaseId={row.id} tr={tr}/></>:null}
+      {actionsEnabled&&expanded===row.id?<><SupplierReleaseActionPanel releaseId={row.id} tr={tr} onChanged={onChanged}/><SupplierCatalogEnrichmentStatus releaseId={row.id} tr={tr}/>{(state==='active'||state==='previous_publication')&&<SupplierPriceChangeDownloads key={row.id} releaseId={row.id} tr={tr}/>}</>:null}
     </article>;
   })}</div>;
 }

@@ -1,7 +1,7 @@
 import type { Config } from "@netlify/functions";
 import { json } from "./_shared/http.mts";
 import { assertAdminExportWorkerRequest, fetchAdminExportWorkerJob } from "./_shared/admin-export-worker.mts";
-import { runCatalogExportJob, runCatalogMasterExportJob, runSupplierPriceListExportJob } from "./_shared/export-jobs.mts";
+import { runCatalogExportJob, runCatalogMasterExportJob, runSupplierPriceListExportJob, runSupplierPriceChangeExportJob } from "./_shared/export-jobs.mts";
 import { remainingAdminExportsEnabled, remainingAdminExportPauseMessage } from "./_shared/admin-export-target.mts";
 
 export default async (req: Request) => {
@@ -21,6 +21,7 @@ export default async (req: Request) => {
     if (job.export_type === "catalog_export") await runCatalogExportJob(supabaseUrl, serviceRoleKey, jobId);
     else if (job.export_type === "catalog_master") await runCatalogMasterExportJob(supabaseUrl, serviceRoleKey, jobId);
     else if (job.export_type === "supplier_price_list") await runSupplierPriceListExportJob(supabaseUrl, serviceRoleKey, jobId);
+    else if (job.export_type === "supplier_price_changes") await runSupplierPriceChangeExportJob(supabaseUrl, serviceRoleKey, jobId);
     else return json({ error: "Unsupported export type." }, 400);
     return json({ ok: true, jobId, status: "complete" }, 200);
   } catch (error) {

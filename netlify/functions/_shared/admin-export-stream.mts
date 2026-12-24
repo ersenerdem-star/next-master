@@ -71,10 +71,17 @@ export async function createXlsxExportStream(headers: readonly string[], sheetNa
   const filePath = join(directory, "export.xlsx");
   const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ filename: filePath, useStyles: true, useSharedStrings: false });
   const safeSheetName = String(sheetName || "Export").replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 31) || "Export";
-  const worksheet = workbook.addWorksheet(safeSheetName);
-  const header = worksheet.addRow([...headers]);
-  header.font = { bold: true };
-  header.commit();
+  let primarySheetCount = 0;
+  const nextPrimarySheet = () => {
+    const suffix = ++primarySheetCount > 1 ? ` ${primarySheetCount}` : "";
+    const sheet = workbook.addWorksheet(safeSheetName.slice(0, 31 - suffix.length) + suffix);
+    const header = sheet.addRow([...headers]);
+    header.font = { bold: true };
+    header.commit();
+    return sheet;
+  };
+  let worksheet = nextPrimarySheet();
+  let primaryRows = 0;
   const maxAdditionalRows = additional?.maxRows ?? 1_048_575;
   if (!Number.isSafeInteger(maxAdditionalRows) || maxAdditionalRows < 1 || maxAdditionalRows > 1_048_575) throw new Error("INVALID_XLSX_SHEET_LIMIT");
   // ExcelJS cannot stream several worksheets in parallel: archiver buffers
@@ -107,7 +114,15 @@ export async function createXlsxExportStream(headers: readonly string[], sheetNa
   return {
     async append(rows) {
       if (finished) throw new Error("EXPORT_STREAM_FINISHED");
-      for (const row of rows) worksheet.addRow([...row]).commit();
+      for (const row of rows) {
+        if (primaryRows === 1_048_575) {
+          worksheet.commit();
+          worksheet = nextPrimarySheet();
+          primaryRows = 0;
+        }
+        worksheet.addRow([...row]).commit();
+        primaryRows += 1;
+      }
     },
     async appendAdditional(rows) {
       if (finished) throw new Error("EXPORT_STREAM_FINISHED");

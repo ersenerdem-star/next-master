@@ -9,12 +9,13 @@ import {
   startCatalogExport,
   startCatalogMasterExport,
   startSupplierPriceListExport,
+  startSupplierPriceChangeExport,
   toPublicExportJobStatus,
 } from "./_shared/export-jobs.mts";
 import { sanitizeUserFacingError } from "./_shared/user-message.mts";
 import { dispatchV3PriceExportWorker, isProductionExportPaused, isV3ExportBridgeEnabled } from "./_shared/v3-export-dispatch.mts";
 import { dispatchAdminExportWorker } from "./_shared/admin-export-worker.mts";
-import { isRemainingAdminExportType, remainingAdminExportsEnabled, remainingAdminExportPauseMessage } from "./_shared/admin-export-target.mts";
+import { canDownloadSupplierPriceChanges, isRemainingAdminExportType, remainingAdminExportsEnabled, remainingAdminExportPauseMessage } from "./_shared/admin-export-target.mts";
 
 export default async (req: Request, context: Context) => {
   if (req.method !== "POST") return exportJson({ error: "Method not allowed" }, 405);
@@ -32,8 +33,11 @@ export default async (req: Request, context: Context) => {
     }
     const body = await req.json().catch(() => ({}));
     const exportType = String(body?.exportType || "").trim();
-    if (exportType !== "admin_price_list" && exportType !== "catalog_export" && exportType !== "catalog_master" && exportType !== "supplier_price_list") {
+    if (exportType !== "admin_price_list" && exportType !== "catalog_export" && exportType !== "catalog_master" && exportType !== "supplier_price_list" && exportType !== "supplier_price_changes") {
       return exportJson({ error: "Unsupported export type." }, 400);
+    }
+    if (exportType === "supplier_price_changes" && !canDownloadSupplierPriceChanges(caller.role)) {
+      return exportJson({ error: "Administrator access is required." }, 403);
     }
     const requestedListType = String(body?.priceListType || "A").toUpperCase();
     const manual = exportType === "admin_price_list" && requestedListType === "MANUAL";
@@ -46,7 +50,9 @@ export default async (req: Request, context: Context) => {
     if (isRemainingAdminExportType(exportType) && !remainingAdminExportsEnabled()) {
       return exportJson({ error: remainingAdminExportPauseMessage }, 503, { "Retry-After": "300" });
     }
-    const { job, cached } = exportType === "supplier_price_list"
+    const { job, cached } = exportType === "supplier_price_changes"
+      ? await startSupplierPriceChangeExport(supabaseUrl, serviceRoleKey, caller, String(body?.releaseId || ""), String(body?.kind || ""))
+      : exportType === "supplier_price_list"
       ? await startSupplierPriceListExport(supabaseUrl, serviceRoleKey, caller, {
           supplierId: String(body?.supplierId || ""),
           brandName: String(body?.brandName || ""),
@@ -81,7 +87,7 @@ export default async (req: Request, context: Context) => {
       context.waitUntil(
         (isV3ExportBridgeEnabled() && exportType === "admin_price_list"
           ? dispatchV3PriceExportWorker(req, job.id)
-          : exportType === "catalog_master" || exportType === "catalog_export" || exportType === "supplier_price_list"
+          : isRemainingAdminExportType(exportType)
           ? dispatchAdminExportWorker(req, job.id)
           : runAdminPriceListExportJob(supabaseUrl, serviceRoleKey, job.id)
         ).catch((error) => {

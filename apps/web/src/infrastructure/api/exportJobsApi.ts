@@ -185,6 +185,10 @@ export async function startSupplierPriceListExport(input: SupplierPriceListExpor
   });
 }
 
+export async function startSupplierPriceChangeExport(releaseId: string, kind: "changed" | "added") {
+  return postExportJson("/api/admin-export-start", { exportType: "supplier_price_changes", releaseId, kind });
+}
+
 export async function getExportJobStatus(jobId: string) {
   return postExportJson("/api/admin-export-status", { jobId });
 }

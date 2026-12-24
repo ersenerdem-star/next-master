@@ -5,7 +5,7 @@ import { exportJson, fetchExportJobById, isExportJobUnexpired, runAdminPriceList
 import { sanitizeUserFacingError } from "./_shared/user-message.mts";
 import { dispatchV3PriceExportWorker, isProductionExportPaused, isV3ExportBridgeEnabled } from "./_shared/v3-export-dispatch.mts";
 import { dispatchAdminExportWorker } from "./_shared/admin-export-worker.mts";
-import { isRemainingAdminExportType, remainingAdminExportsEnabled } from "./_shared/admin-export-target.mts";
+import { canDownloadSupplierPriceChanges, isRemainingAdminExportType, remainingAdminExportsEnabled } from "./_shared/admin-export-target.mts";
 
 function isStaleExportJob(jobStatus: string, jobUpdatedAt: string | null | undefined) {
   const updatedAt = Date.parse(String(jobUpdatedAt || ""));
@@ -35,6 +35,9 @@ export default async (req: Request, context: Context) => {
     if (!jobId) return exportJson({ error: "jobId is required." }, 400);
     const job = await fetchExportJobById(supabaseUrl, serviceRoleKey, caller.organizationId, jobId);
     if (!job) return exportJson({ error: "Export job not found." }, 404);
+    if (job.export_type === "supplier_price_changes" && !canDownloadSupplierPriceChanges(caller.role)) {
+      return exportJson({ error: "Administrator access is required." }, 403);
+    }
     const retryEnabled = !isRemainingAdminExportType(job.export_type) || remainingAdminExportsEnabled();
     if (retryEnabled && isExportJobUnexpired(job) && (job.status === "queued" || job.status === "running") && isStaleExportJob(job.status, job.updated_at)) {
       if (job.export_type === "admin_price_list" && !(isV3ExportBridgeEnabled() && isProductionExportPaused())) {
@@ -46,7 +49,7 @@ export default async (req: Request, context: Context) => {
         context.waitUntil(dispatchAdminExportWorker(req, job.id).catch((error) => console.error("catalog export retry failed", job.id, error)));
       } else if (job.export_type === "catalog_master") {
         context.waitUntil(dispatchAdminExportWorker(req, job.id).catch((error) => console.error("master export retry failed", job.id, error)));
-      } else if (job.export_type === "supplier_price_list") {
+      } else if (job.export_type === "supplier_price_list" || job.export_type === "supplier_price_changes") {
         context.waitUntil(dispatchAdminExportWorker(req, job.id).catch((error) => console.error("supplier export retry failed", job.id, error)));
       }
     }

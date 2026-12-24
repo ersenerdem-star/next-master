@@ -1,7 +1,11 @@
 import { PROD_REF, V3_REF } from "./v3-export-dispatch.mts";
 
 export function isRemainingAdminExportType(type: string) {
-  return ["catalog_export", "catalog_master", "supplier_price_list"].includes(type);
+  return ["catalog_export", "catalog_master", "supplier_price_list", "supplier_price_changes"].includes(type);
+}
+
+export function canDownloadSupplierPriceChanges(role: string) {
+  return role === "admin" || role === "superadmin";
 }
 
 export function remainingAdminExportsEnabled(read: (name: string) => string | undefined = name => Netlify.env.get(name)) {
