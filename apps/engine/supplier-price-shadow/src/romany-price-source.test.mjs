@@ -9,7 +9,7 @@ import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanyExpandedStagingWatch, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
 import { selectRomanyFolderSources } from './romany-folder.mjs';
-import { romanyBrandRecipes, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { romanyBrandRecipes, romanySourceArchive, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -57,6 +57,54 @@ test('BMW format binds the catalog code, EUR price and minimum quantity', async 
   assert.equal(result.requiresReview, true);
   assert.equal(await readFile(join(outputDirectory, 'candidate.csv'), 'utf8'), 'Product_Code,Buy_Price_EUR,MOQ\n000123,8.25,3\n');
   assert.match(await readFile(join(outputDirectory, 'excluded.csv'), 'utf8'), /000124,Price list,3,invalid_minimum_quantity/);
+});
+
+test('Romany BMW restores only the three confirmed zeroes and holds conflicting offers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-bmw-zeroes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const collection = new URL('https://supplier.example/prices/');
+  const [bmw, mini] = selectRomanyFolderSources(folderXml([
+    [collection.pathname + 'BMW_2027.xlsx', fileDate],
+    [collection.pathname + 'MINI_2027.xlsx', fileDate],
+  ]), collection, [], true);
+  assert.equal(romanySourceArchive(bmw.slug, bmw.profile), 'folder-bmw-leading-zero-codes');
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Price list');
+  sheet.addRows([
+    ['CODE', 'MOQ', 'PRICE_EUR'],
+    [1402720257, 1, 38.22],
+    ['7148905084', 10, 3.31], ['07148905084', 10, 3.31],
+    ['7149626259', 5, 3.30], ['07149626259', 5, 3.30],
+    ['000123', 2, 6.10], ['9876543210', 1, 8.00],
+  ]);
+  const source = join(root, 'source.xlsx');
+  await workbook.xlsx.writeFile(source);
+  const prepare = async (brand, profile, folder) => prepareRomanyWorkbook(source, {
+    brand, profile, sourceDate: '2026-12-24', outputDirectory: join(root, folder),
+  });
+  const accepted = await prepare(bmw.brand, bmw.profile, 'accepted');
+  assert.equal(accepted.requiresReview, false);
+  assert.equal(accepted.duplicateCodes, 2);
+  assert.equal(await readFile(join(root, 'accepted', 'candidate.csv'), 'utf8'),
+    'Product_Code,Buy_Price_EUR,MOQ\n000123,6.10,2\n01402720257,38.22,1\n07148905084,3.31,10\n07149626259,3.30,5\n9876543210,8.00,1\n');
+  await prepare(mini.brand, mini.profile, 'mini');
+  assert.match(await readFile(join(root, 'mini', 'candidate.csv'), 'utf8'), /\n1402720257,38\.22,1\n/);
+  await prepare('BMW', {discoverColumns: true}, 'other-source');
+  assert.match(await readFile(join(root, 'other-source', 'candidate.csv'), 'utf8'), /\n1402720257,38\.22,1\n/);
+
+  sheet.addRows([
+    ['01402720257', 1, 39.00],
+    ['07148905084', 11, 3.31],
+    ['07149626259', 5, 0],
+  ]);
+  await workbook.xlsx.writeFile(source);
+  const held = await prepare(bmw.brand, bmw.profile, 'held');
+  assert.equal(held.requiresReview, true);
+  assert.equal(held.candidateRows, 2);
+  assert.equal(held.conflictingCodes, 2);
+  assert.equal(held.excludedCodes, 1);
+  assert.doesNotMatch(await readFile(join(root, 'held', 'candidate.csv'), 'utf8'), /01402720257|07148905084|07149626259/);
+  assert.match(await readFile(join(root, 'held', 'duplicates.csv'), 'utf8'), /7148905084,3\.31,Price list,3,bmw_code_price_or_moq_conflict/);
 });
 
 test('Sachs comparison preserves variant identifiers and leading zeroes', () => {
@@ -330,6 +378,48 @@ test('expanded staging watch gives new versions to review and does not recreate 
   assert.equal((await run(signal))[0].status, 'newer_candidate_retained');
   assert.equal(preparations, 2);
   assert.equal(reviews, 4);
+});
+
+test('the BMW nightly review uses the rebuilt candidate and retains the BMW baseline scope', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'romany-bmw-nightly-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const batch = join(directory, 'brand-review-batch');
+  const oldArchive = join(batch, 'folder-bmw');
+  await mkdir(oldArchive, { recursive: true });
+  await writeFile(join(oldArchive, 'latest.json'), JSON.stringify({ etag: '"before-zero-rule"', sha256: 'a'.repeat(64) }));
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Prices').addRows([['CODE', 'PRICE_EUR', 'MOQ'], [7148905084, 3.31, 10]]);
+  const bytes = await workbook.xlsx.writeBuffer();
+  const collection = new URL('https://supplier.example/prices/');
+  const config = { directory, collection, authorization: 'test', sourceCalendar: new Intl.DateTimeFormat('en-CA') };
+  const env = { ROMANY_STAGING_REVIEW_ENABLED: '1', SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'test' };
+  let checked = false;
+  const run = romanyExpandedStagingWatch(config, env, {
+    fetchSource: async (url, options) => {
+      if (options.method === 'PROPFIND') {
+        return new Response(folderXml([[collection.pathname + 'BMW_2026.xlsx', fileDate]]), { status: 207 });
+      }
+      if (String(url).endsWith('/rpc/ensure_romany_folder_staging_brand')) {
+        assert.deepEqual(JSON.parse(options.body), { input_name: 'BMW' });
+        return Response.json({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+      }
+      assert.equal(url.href, collection.href + 'BMW_2026.xlsx');
+      assert.equal(options.headers['if-none-match'], undefined);
+      return new Response(bytes, { headers: { 'last-modified': fileDate, etag: '"after-zero-rule"' } });
+    },
+    reviewFactory: (_env, _fetch, { reviewTargets }) => async reviewDir => {
+      const target = reviewTargets.get('folder-bmw');
+      assert.equal(target.archive, 'folder-bmw-leading-zero-codes');
+      assert.equal(target.baseline, undefined);
+      const root = join(reviewDir, target.archive);
+      const latest = JSON.parse(await readFile(join(root, 'latest.json'), 'utf8'));
+      assert.equal(await readFile(join(root, latest.sha256, 'review', 'candidate.csv'), 'utf8'),
+        'Product_Code,Buy_Price_EUR,MOQ\n07148905084,3.31,10\n');
+      checked = true;
+    },
+  });
+  assert.equal((await run(new AbortController().signal))[0].status, 'prepared_for_review');
+  assert.equal(checked, true);
 });
 
 test('staging review reuses validated sources and holds incomplete candidates without calling intake', async t => {

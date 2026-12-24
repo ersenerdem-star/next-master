@@ -190,7 +190,8 @@ export function romanyExpandedStagingWatch(config, env, {
     const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand, profile]) =>
       [slug, { name, brand, supplier: romanyBatchSupplier, archive: romanySourceArchive(slug, profile) }]));
     for (const source of discovered.filter(source => source.profile?.discoverColumns)) {
-      const receipt = await priorReceipt(join(batch.directory, source.slug, 'latest.json'));
+      const archive = romanySourceArchive(source.slug, source.profile);
+      const receipt = await priorReceipt(join(batch.directory, archive, 'latest.json'));
       if (!receipt?.sha256) continue;
       try {
         const key = env.SUPABASE_SERVICE_ROLE_KEY;
@@ -203,7 +204,8 @@ export function romanyExpandedStagingWatch(config, env, {
         if (!response.ok) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
         const brand = await response.json();
         if (!/^[a-f0-9-]{36}$/.test(brand?.id ?? '')) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
-        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier, baseline: source.profile.baseline });
+        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier,
+          baseline: source.profile.baseline, archive });
       } catch {
         console.log(JSON.stringify({ stage: 'romany-expanded-download', brand: source.brand, status: 'needs_attention',
           error: 'ROMANY_FOLDER_STAGING_BRAND_REQUIRED', published: false }));

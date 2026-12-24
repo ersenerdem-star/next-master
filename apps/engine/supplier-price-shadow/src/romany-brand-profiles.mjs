@@ -57,6 +57,7 @@ export const watchedRomanyBrandRecipes = romanyBrandRecipes.filter(([slug]) => !
 
 // These Romany layouts use EUR per the administrator's confirmation. Keep their price aliases scoped to these layouts.
 export const romanyFolderProfiles = new Map([
+  ['bmw', { restoreBmwLeadingZeroes: true, archiveRevision: 'leading-zero-codes' }],
   ['continental-air-spring', { headers: ['CODE', 'TECDOC', 'FBETR'], code: 'TECDOC', price: 'FBETR',
     sourceBrand: 'Continental', reportMissingCode: true }],
   ['elring', { headers: ['ELRING REFERENCE', 'CODE', 'PACKING UNIT', 'NET PRICE'],

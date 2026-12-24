@@ -8,6 +8,12 @@ import { normalizeRomanyCode } from './romany-brand-code.mjs';
 import { pathToFileURL } from 'node:url';
 import { readSupplierPriceWorksheets } from './streaming-xlsx.mjs';
 
+const bmwLeadingZeroCodes = new Map([
+  ['1402720257', '01402720257'],
+  ['7148905084', '07148905084'],
+  ['7149626259', '07149626259'],
+]);
+
 function euroCents(value) {
   if (value === null || value === undefined || value === '') return null;
   const parts = String(value).trim().match(/^(\d+)(?:[.,](\d+))?(?:e([+-]?\d+))?$/i);
@@ -59,6 +65,9 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       code text, product_code text not null, cents integer, sheet text not null,
       source_row integer not null, excluded_reason text, moq integer); begin`);
     const insert = db.prepare('insert into observations values (?,?,?,?,?,?,?)');
+    const restoreBmwCodes = profile?.restoreBmwLeadingZeroes === true && brand.toUpperCase() === 'BMW';
+    const canonicalBmwCodes = restoreBmwCodes ? [...bmwLeadingZeroCodes.values()] : [];
+    const canonicalBmwCodeList = canonicalBmwCodes.map(code => "'" + code + "'").join(',');
     const worksheets = [];
     for await (const worksheet of workbookReader(input)) {
       const result = { name: worksheet.name, rows: 0, excluded: 0 };
@@ -108,7 +117,8 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
         }
         const productCode = String(rawCode).trim();
-        const code = normalizeRomanyCode(productCode, brand);
+        const sourceCode = normalizeRomanyCode(productCode, brand);
+        const code = restoreBmwCodes ? (bmwLeadingZeroCodes.get(sourceCode) ?? sourceCode) : sourceCode;
         if (!/[A-Z0-9]/.test(code) || /^[=+@-]/.test(productCode) || /[\r\n\t]/.test(productCode)) throw Error(`ROMANY_INVALID_CODE:${worksheet.name}:${row.number}`);
         let cents = null;
         let malformed = null;
@@ -148,6 +158,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     db.exec(`commit;
       create table grouped as select code, count(*) occurrences, count(cents) priced_rows,
         case when count(*) filter(where excluded_reason in ('invalid_price','invalid_minimum_quantity')) > 0 then 0
+          ${restoreBmwCodes ? `when code in (${canonicalBmwCodeList}) and count(*) > 1 and count(cents) < count(*) then 0` : ''}
           else count(distinct case when cents is not null then printf('%d:%s', cents, coalesce(moq, '')) end) end price_count,
         min(cents) cents, min(moq) filter(where cents is not null) moq
       from observations where code is not null group by code;
@@ -160,7 +171,9 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       count(*) filter(where price_count=0) excludedCodes from grouped`).get();
     await writeCsv(join(outputDirectory, 'duplicates.csv'), ['Code','Price_EUR','Sheet','Row','Diagnosis'], db.prepare(`
       select o.product_code, case when o.cents is null then '' else printf('%d.%02d',o.cents/100,o.cents%100) end,
-        o.sheet,o.source_row,case when g.price_count>1 then 'conflicting_prices' else 'repeat' end
+        o.sheet,o.source_row,case
+          ${restoreBmwCodes ? `when g.code in (${canonicalBmwCodeList}) and g.price_count<>1 then 'bmw_code_price_or_moq_conflict'` : ''}
+          when g.price_count>1 then 'conflicting_prices' else 'repeat' end
       from observations o join grouped g using(code) where g.occurrences>1 order by o.code,o.rowid`).iterate());
     await writeCsv(join(outputDirectory, 'excluded.csv'), ['Code','Sheet','Row','Diagnosis'], db.prepare(`
       select product_code,sheet,source_row,excluded_reason from observations where excluded_reason is not null order by rowid`).iterate());
@@ -168,8 +181,9 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     // session. Keeping them in the receipt also keeps large candidates compact.
     const hasMoq = Boolean(profile?.moq || (profile?.discoverColumns && db.prepare('select 1 from observations where moq is not null limit 1').get()));
     await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR', ...(hasMoq ? ['MOQ'] : [])], db.prepare(`
-      select (select o.product_code from observations o where o.code=g.code and o.cents is not null
-        order by ${profile?.coalesce809 ? "instr(o.product_code, ':') <> 0, " : ''}o.rowid limit 1),
+      select ${restoreBmwCodes ? `case when g.code in (${canonicalBmwCodeList}) then g.code else` : ''}
+        (select o.product_code from observations o where o.code=g.code and o.cents is not null
+        order by ${profile?.coalesce809 ? "instr(o.product_code, ':') <> 0, " : ''}o.rowid limit 1)${restoreBmwCodes ? ' end' : ''},
         printf('%d.%02d',g.cents/100,g.cents%100) as price ${hasMoq ? ', moq' : ''}
       from grouped g where price_count=1 order by code`).iterate());
     const missingCodes = db.prepare("select count(*) as rows from observations where excluded_reason='missing_product_code'").get().rows;
