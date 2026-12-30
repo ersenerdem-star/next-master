@@ -1209,7 +1209,11 @@ export function SuppliersPage() {
                 }}><InterfaceText text={"Check this upload"}/></Button>:null}
               </div>
             </section>:null}
-            <div className="modal-hint">{p(verifiedUploadEnabled ? "suppliers.import.verifiedRequiredHint" : "suppliers.import.requiredHint")}</div>
+            <div className="modal-hint">{verifiedUploadEnabled && importMode === "merge"
+              ? (locale === 'tr'
+                ? 'Dosya doğrulandıktan sonra fiyat farklarını yayın onayından önce inceleyin. Dosyada görünmeyen parçalar ayrı onay bekler.'
+                : 'Review price differences after file validation. Parts missing from the file require separate approval.')
+              : p(verifiedUploadEnabled ? "suppliers.import.verifiedRequiredHint" : "suppliers.import.requiredHint")}</div>
             <div className="modal-hint">{p("suppliers.import.expectedColumns", { columns: (verifiedUploadEnabled ? VERIFIED_SUPPLIER_IMPORT_COLUMNS : SUPPLIER_IMPORT_COLUMNS).join(", ") })}</div>
             {verifiedUploadEnabled ? <div className="modal-hint">{p("suppliers.import.verifiedMetadataHint")}</div> : null}
             <div className="toolbar">
