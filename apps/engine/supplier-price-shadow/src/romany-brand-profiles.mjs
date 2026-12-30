@@ -66,7 +66,7 @@ export const romanyFolderProfiles = new Map([
     code: 'ELRING REFERENCE', price: 'NET PRICE', reportMissingCode: true,
     alternateLayout: { headers: ['ELRING REFERENCE', 'ELRING REFERENCE', 'MOQ', 'PRICE_EUR'], code: 0, price: 3, moq: 2 } }],
   ['nissan', { headers: ['PARTCODE', 'PART-DESCRIPTION', 'PRICE/PC'], code: 'PARTCODE', price: 'PRICE/PC',
-    reportMissingCode: true, alternateLayout: { headers: ['PART', 'PRICE_EUR'], code: 0, price: 1 } }],
+    reportMissingCode: true, alternateLayout: { headers: ['PART', 'PRICE_EUR'], code: 0, price: 1, partialReview: true } }],
   ['renault', { headers: ['CODE', 'EXPR1001'], price: 'EXPR1001', reportMissingCode: true }],
   ['hepu-coolant-aditives', { headers: ['HEPU', 'HEPU REF', 'LITER', 'DESCRIPTION', 'PRICE_EUR'], code: 'HEPU REF',
     sourceBrand: 'Hepu', baseline: 'hepu' }],

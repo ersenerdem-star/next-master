@@ -123,6 +123,12 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
       // identify the brand independently of how many all-brand prices the subset overlaps.
       if (reviewTargets.get(slug)?.baseline) return summary;
       const matched = manifest.rowCount - summary.removed_count;
+      // The compact Materom Nissan layout can cover only part of the live
+      // range. Require strong identity within the file and substantial overlap
+      // with the published scope. The report still requires scope approval.
+      if (slug === 'folder-nissan' && receipt.partialReview === true &&
+          matched >= Math.ceil(receipt.candidateRows * 0.8) &&
+          matched >= Math.ceil(manifest.rowCount * 0.4)) return summary;
       if (matched < Math.ceil(manifest.rowCount / 2) || matched < Math.ceil(receipt.candidateRows / 2)) {
         console.log(JSON.stringify({ stage: 'romany-identity', brand: slug, matched, baselineRows: manifest.rowCount,
           candidateRows: receipt.candidateRows, published: false }));
@@ -149,7 +155,7 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     const reviewFile = join(snapshot, 'staging-review.json');
     if (!receipt || receipt.brand !== target.name || receipt.sha256 !== fileSha) return;
     const previous = await readJson(reviewFile);
-    const confirmedFullList = !target.baseline && confirmedFullLists.has(fileSha) && !receipt.requiresReview;
+    const confirmedFullList = !target.baseline && confirmedFullLists.has(fileSha) && !receipt.requiresReview && !receipt.partialReview;
     const manifest = baselines?.get(target.baseline ?? slug);
     const reconsider = (previous?.status === 'held_for_source_review' &&
       (automaticImpact || (previous.reason === 'full_list_unconfirmed' && confirmedFullList))) ||

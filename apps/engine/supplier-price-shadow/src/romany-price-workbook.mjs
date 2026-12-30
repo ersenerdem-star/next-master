@@ -70,6 +70,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     const canonicalBmwCodeList = canonicalBmwCodes.map(code => "'" + code + "'").join(',');
     const worksheets = [];
     let alternateMoq = false;
+    let partialReview = false;
     for await (const worksheet of workbookReader(input)) {
       const result = { name: worksheet.name, rows: 0, excluded: 0 };
       worksheets.push(result);
@@ -83,6 +84,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
           if (layout && layout.headers.every((name, index) => headers[index] === name) &&
               headers.filter(Boolean).length === layout.headers.length) {
             alternateMoq ||= layout.moq !== undefined;
+            partialReview ||= layout.partialReview === true;
             columns = { code: layout.code, price: layout.price, moq: layout.moq ?? -1, brand: -1,
               mapped: new Set(layout.headers.map((_, index) => index)) };
             continue;
@@ -199,8 +201,9 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     counts.sourceRows += missingCodes;
     counts.excludedRows += missingCodes;
     const invalidRows = missingCodes + db.prepare("select count(*) as rows from observations where excluded_reason in ('invalid_price','invalid_minimum_quantity')").get().rows;
-    const requiresReview = invalidRows > 0 || counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
-    return { brand, sourceDate, worksheets, ...counts, requiresReview, invalidRows, ...(profile?.discoverColumns ? { hasMoq } : {}) };
+    const requiresReview = partialReview || invalidRows > 0 || counts.conflictingCodes > 0 || counts.excludedCodes > 0 || worksheets.some(sheet => sheet.rows === 0);
+    return { brand, sourceDate, worksheets, ...counts, requiresReview, invalidRows,
+      ...(partialReview ? { partialReview } : {}), ...(profile?.discoverColumns ? { hasMoq } : {}) };
   } finally {
     db?.close();
     if (scratch) await rm(scratch, { recursive: true, force: true });
