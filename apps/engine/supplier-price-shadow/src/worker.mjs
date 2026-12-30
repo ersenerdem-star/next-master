@@ -241,19 +241,29 @@ const verifiedPartitionedWorkflow=DBOS.registerWorkflow(async input=>{
 
 // v5 never stores normalized row arrays in DBOS. Keep v2/v4 registrations and
 // callbacks unchanged; activation requires draining their existing identities.
+async function runCompactVerified(input, commercialFields = false) {
+  const source = verifiedSource();
+  try {
+    return await createCompactVerifiedWorkflow({
+      DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,commercialFields,
+    })(input);
+  } finally {
+    await source.release?.(input.releaseId).catch(() => {
+      console.error(JSON.stringify({stage:'worker-service',status:'source_cleanup_failed',published:false}));
+    });
+  }
+}
 const verifiedCompactWorkflow=DBOS.registerWorkflow(async input=>{
   requireVerifiedMode();
   if(!COMPACT_HISTORY||!SHARED_PREPARED)throw Error('COMPACT_HISTORY_DISABLED');
-  const source=verifiedSource();
-  return createCompactVerifiedWorkflow({DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE})(input);
+  return runCompactVerified(input);
 },{name:'supplier-price-verified-release-v5'});
 // Derive the commercial registration from the same version contract used by
 // dispatch, history drain and failure observation. v5 history stays unchanged.
 const verifiedCommercialWorkflow=DBOS.registerWorkflow(async input=>{
   requireVerifiedMode();
   if(!COMMERCIAL_FIELDS||!COMPACT_HISTORY||!SHARED_PREPARED)throw Error('COMMERCIAL_FIELDS_DISABLED');
-  const source=verifiedSource();
-  return createCompactVerifiedWorkflow({DBOS,rpc:callRpc,source,requireMode:requireVerifiedMode,batchSize:BATCH_SIZE,commercialFields:true})(input);
+  return runCompactVerified(input,true);
 },{name:verifiedWorkflowVersion({compact:true,sharedPrepared:true,commercialFields:true}).workflowName});
 const selectedVerifiedWorkflow=COMMERCIAL_FIELDS?verifiedCommercialWorkflow:COMPACT_HISTORY?verifiedCompactWorkflow:SHARED_PREPARED?verifiedPartitionedWorkflow:verifiedRecoveryWorkflow;
 

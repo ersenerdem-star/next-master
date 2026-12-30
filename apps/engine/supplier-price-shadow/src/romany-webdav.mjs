@@ -172,28 +172,38 @@ export async function collectRomanySources(config, {
 
 export function romanyExpandedStagingWatch(config, env, {
   fetchSource = fetch, prepare = prepareRomanyWorkbook, reviewFactory = romanyStagingReview,
+  onlyBrands,
 } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1' || env.SUPABASE_URL !== 'https://kaxsqafdevabkxofwdod.supabase.co' ||
       env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') return null;
-  const batch = { ...config, directory: join(config.directory, 'brand-review-batch'), discardSourceWorkbook: true };
-  return async signal => {
-    let discovered;
-    try {
-      discovered = (await discoverRomanyFolderSources(batch, romanyBrandRecipes, signal, fetchSource, true))
-        .map(source => ({ ...source, profile: { ...source.profile, reviewMalformedRows: true } }));
-    } catch (error) {
-      const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
-      console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
-      throw Error(code);
+  const archiveRoot = join(config.directory, 'brand-review-batch');
+  const allowed = onlyBrands && new Set(onlyBrands.map(brand => brand.toUpperCase()));
+  const settings = { ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
+    ROMANY_LIVE_BASELINE_ENABLED: '1' };
+  const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand]) => [slug, { name, brand, supplier: romanyBatchSupplier }]));
+
+  async function reviewSource(source, signal) {
+    const archive = romanySourceArchive(source.slug, source.profile);
+    const savedRoot = join(archiveRoot, archive);
+    const completedPath = join(savedRoot, 'admitted-source.json');
+    const completed = await priorReceipt(completedPath);
+    const last = completed ?? await priorReceipt(join(savedRoot, 'latest.json'));
+    const modifiedAt = new Date(source.sourceModified).toISOString();
+    if (Date.parse(last?.modifiedAt) > source.sourceModified) return { brand: source.brand, status: 'newer_candidate_retained' };
+    if (completed?.modifiedAt === modifiedAt && completed.fileName === source.name) {
+      return { brand: source.brand, status: 'unchanged', releaseId: completed.releaseId };
     }
-    const results = await collectRomanySources(batch, { fetchFile: fetchSource, prepare, signal, sourceList: discovered });
-    const targets = new Map(romanyBrandRecipes.map(([slug, name, , brand, profile]) =>
-      [slug, { name, brand, supplier: romanyBatchSupplier, archive: romanySourceArchive(slug, profile) }]));
-    for (const source of discovered.filter(source => source.profile?.discoverColumns)) {
-      const archive = romanySourceArchive(source.slug, source.profile);
-      const receipt = await priorReceipt(join(batch.directory, archive, 'latest.json'));
-      if (!receipt?.sha256) continue;
-      try {
+
+    // Existing review artifacts stay on the persistent disk. For fresh work,
+    // only the admission receipt is persisted locally. The immutable candidate
+    // and its difference report live in Supabase once review finishes.
+    const scratch = await mkdtemp(join(tmpdir(), 'romany-review-'));
+    try {
+      const [result] = await collectRomanySources({ ...config, directory: scratch, discardSourceWorkbook: true },
+        { fetchFile: fetchSource, prepare, signal, sourceList: [source] });
+      if (result.status === 'needs_attention') return result;
+      let target = targets.get(source.slug);
+      if (!target) {
         const key = env.SUPABASE_SERVICE_ROLE_KEY;
         const response = await fetchSource(env.SUPABASE_URL + '/rest/v1/rpc/ensure_romany_folder_staging_brand', {
           method: 'POST', redirect: 'error',
@@ -204,18 +214,59 @@ export function romanyExpandedStagingWatch(config, env, {
         if (!response.ok) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
         const brand = await response.json();
         if (!/^[a-f0-9-]{36}$/.test(brand?.id ?? '')) throw Error('ROMANY_FOLDER_STAGING_BRAND_REQUIRED');
-        targets.set(source.slug, { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier,
-          baseline: source.profile.baseline, archive });
-      } catch {
-        console.log(JSON.stringify({ stage: 'romany-expanded-download', brand: source.brand, status: 'needs_attention',
-          error: 'ROMANY_FOLDER_STAGING_BRAND_REQUIRED', published: false }));
+        target = { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier, baseline: source.profile.baseline };
+      }
+      const review = reviewFactory(settings, fetchSource, {
+        reviewTargets: new Map([[source.slug, { ...target, archive }]]), verifyIdentity: true,
+      });
+      const previousReview = await priorReceipt(join(savedRoot, result.sha256, 'staging-review.json'));
+      if (previousReview?.releaseId) {
+        await writeFile(join(scratch, archive, result.sha256, 'staging-review.json'), JSON.stringify(previousReview), { mode: 0o600, flag: 'wx' });
+      } else {
+        await review(scratch, signal);
+      }
+      const admission = await priorReceipt(join(scratch, archive, result.sha256, 'staging-review.json'));
+      if (!admission || admission.published !== false || (!admission.releaseId && admission.status !== 'unchanged_against_romany')) {
+        throw Error('ROMANY_REVIEW_PENDING');
+      }
+      await mkdir(savedRoot, { recursive: true, mode: 0o700 });
+      const pending = completedPath + '.pending';
+      await writeFile(pending, JSON.stringify({ modifiedAt, fileName: source.name, sha256: result.sha256,
+        releaseId: admission.releaseId, status: admission.status }), { mode: 0o600 });
+      await rename(pending, completedPath);
+      return { ...result, releaseId: admission.releaseId, reviewStatus: admission.status };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+
+  return async signal => {
+    let discovered;
+    try {
+      discovered = (await discoverRomanyFolderSources(config, romanyBrandRecipes, signal, fetchSource, true))
+        .filter(source => !allowed || allowed.has(source.brand.toUpperCase()))
+        .map(source => ({ ...source, profile: { ...source.profile, reviewMalformedRows: true } }));
+    } catch (error) {
+      const code = /^ROMANY_FOLDER_[A-Z0-9_]+$/.test(error.message) ? error.message : 'ROMANY_FOLDER_LISTING_FAILED';
+      console.log(JSON.stringify({ stage: 'romany-expanded-download', status: 'needs_attention', error: code, published: false }));
+      throw Error(code);
+    }
+    const found = new Set(discovered.map(source => source.brand.toUpperCase()));
+    const results = [...(allowed ?? [])].filter(brand => !found.has(brand))
+      .map(brand => ({ brand, status: 'needs_attention', error: 'ROMANY_FOLDER_BRAND_MISSING' }));
+    for (const source of discovered) {
+      signal.throwIfAborted();
+      try {
+        results.push(await reviewSource(source, signal));
+      } catch (error) {
+        const code = error.code === 'ENOSPC' ? 'ROMANY_REVIEW_DISK_SPACE' : error.message;
+        results.push({ brand: source.brand, status: 'needs_attention',
+          error: /^ROMANY_[A-Z0-9_]+$/.test(code) ? code : 'ROMANY_SOURCE_CHECK_FAILED' });
       }
     }
-    console.log(JSON.stringify({ stage: 'romany-expanded-download', configuredBrands: targets.size, foundBrands: discovered.length,
-      results: results.map(({ brand, status, error, candidateRows, invalidRows }) => ({ brand, status, error, candidateRows, invalidRows })), published: false }));
-    const review = reviewFactory({ ...env, ROMANY_CONFIRMED_FULL_LIST_SHA256: '', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1',
-      ROMANY_LIVE_BASELINE_ENABLED: '1' }, fetchSource, { reviewTargets: targets, verifyIdentity: true, retryArchived: true });
-    await review(batch.directory, signal);
+    console.log(JSON.stringify({ stage: 'romany-expanded-download', foundBrands: discovered.length,
+      results: results.map(({ brand, status, error, candidateRows, invalidRows, releaseId, reviewStatus }) =>
+        ({ brand, status, error, candidateRows, invalidRows, releaseId, reviewStatus })), published: false }));
     return results;
   };
 }
@@ -226,22 +277,31 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   process.once('SIGINT', () => controller.abort());
   try {
     const config = romanySourceConfig(process.env);
-    const stageReview = romanyStagingReview(process.env);
-    const watch = process.argv.includes('--watch');
-    const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env);
-    const scan = async () => {
-      const signal = controller.signal;
-      const sourceList = watch
-        ? await discoverRomanyFolderSources(config, sources.map(({ slug, brand, name }) => [slug, brand, name]), signal)
-        : sources;
-      const results = await collectRomanySources(config, { signal, sourceList });
-      console.log(JSON.stringify({ stage: 'romany-download', results, published: false }));
-      if (stageReview) await stageReview(config.directory, controller.signal);
-      if (expandedWatch) await expandedWatch(controller.signal);
-      return results;
-    };
-    if (watch) await runDailySupplierSource({ supplier: 'Romany', env: process.env, signal: controller.signal, scan });
-    else process.exitCode = Number((await scan()).some(result => result.status === 'needs_attention'));
+    const requested = process.argv.find(value => value.startsWith('--review-brands='));
+    if (requested) {
+      const names = requested.slice('--review-brands='.length).split(',').filter(Boolean);
+      const review = names.length && romanyExpandedStagingWatch(config, process.env, { onlyBrands: names });
+      if (!review) throw Error('ROMANY_STAGING_TARGET_REQUIRED');
+      process.exitCode = Number((await review(controller.signal)).some(result => result.status === 'needs_attention'));
+    } else {
+      const stageReview = romanyStagingReview(process.env);
+      const watch = process.argv.includes('--watch');
+      const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env);
+      const scan = async () => {
+        const signal = controller.signal;
+        const sourceList = watch
+          ? await discoverRomanyFolderSources(config, sources.map(({ slug, brand, name }) => [slug, brand, name]), signal)
+          : sources;
+        const results = await collectRomanySources(config, { signal, sourceList });
+        console.log(JSON.stringify({ stage: 'romany-download', results, published: false }));
+        if (stageReview) await stageReview(config.directory, controller.signal);
+        const expanded = expandedWatch ? await expandedWatch(controller.signal) : [];
+        if ([...results, ...expanded].some(result => result.status === 'needs_attention')) throw Error('ROMANY_PRICE_LISTS_NEED_ATTENTION');
+        return results;
+      };
+      if (watch) await runDailySupplierSource({ supplier: 'Romany', env: process.env, signal: controller.signal, scan });
+      else await scan();
+    }
   } catch (error) {
     if (!controller.signal.aborted) {
       console.error(error.message);

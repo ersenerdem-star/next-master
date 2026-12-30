@@ -134,6 +134,13 @@ export function createLocalStreamSource({supabaseUrl,serviceRoleKey,fetchImpl=fe
   const origin=new URL(String(supabaseUrl||''));
   if(origin.protocol!=='https:'||!serviceRoleKey||typeof fetchImpl!=='function')throw Error('LOCAL_STREAM_CONFIG_INVALID');
   return {
+    async release(releaseId){
+      for(const [checksum,state] of states){
+        if(state.release.id!==releaseId)continue;
+        await rm(state.dir,{recursive:true,force:true});
+        states.delete(checksum);
+      }
+    },
     async prepare({release,batchSize}){return prepareSource({origin:origin.origin,key:serviceRoleKey,release,batchSize,commercialFields,fetchImpl});},
     async scan({release,claim,batchSize,receipt}){
       let state=states.get(receipt?.sha256);

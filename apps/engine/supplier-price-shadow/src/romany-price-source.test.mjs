@@ -341,6 +341,7 @@ test('expanded staging watch gives new versions to review and does not recreate 
   let preparations = 0;
   let reviews = 0;
   let previousEtag;
+  let downloads = 0;
   const run = romanyExpandedStagingWatch(config, env, {
     fetchSource: async (url, options) => {
       if (options.method === 'PROPFIND') {
@@ -348,6 +349,7 @@ test('expanded staging watch gives new versions to review and does not recreate 
         return new Response(folderXml([[collection.pathname + fileName, modified]]), { status: 207 });
       }
       previousEtag = options.headers['if-none-match'];
+      downloads += 1;
       assert.equal(url.href, collection.href + fileName);
       return new Response(contents, { headers: { 'last-modified': modified, etag: '"test"' } });
     },
@@ -358,9 +360,12 @@ test('expanded staging watch gives new versions to review and does not recreate 
     reviewFactory: (settings, _fetch, options) => {
       assert.equal(settings.ROMANY_CONFIRMED_FULL_LIST_SHA256, '');
       assert.equal(settings.ROMANY_LIVE_BASELINE_ENABLED, '1');
-      assert.equal(options.reviewTargets.size, 23);
+      assert.equal(options.reviewTargets.size, 1);
       return async batchDirectory => {
-        assert.equal(batchDirectory, join(directory, 'brand-review-batch'));
+        const root = join(batchDirectory, 'bosch');
+        const latest = JSON.parse(await readFile(join(root, 'latest.json'), 'utf8'));
+        await writeFile(join(root, latest.sha256, 'staging-review.json'),
+          JSON.stringify({ status: 'queued', releaseId: 'reviewed', published: false }));
         reviews += 1;
       };
     },
@@ -368,7 +373,7 @@ test('expanded staging watch gives new versions to review and does not recreate 
   assert.equal(romanyExpandedStagingWatch(config, { ...env, NM_PRODUCTION_TARGET: '1' }), null);
   assert.equal((await run(signal))[0].status, 'prepared_for_review');
   assert.equal((await run(signal))[0].status, 'unchanged');
-  assert.equal(previousEtag, '"test"');
+  assert.equal(downloads, 1);
   fileName = 'BOSCH_2027.xlsx';
   modified = updateDate;
   contents = 'second';
@@ -377,7 +382,7 @@ test('expanded staging watch gives new versions to review and does not recreate 
   modified = fileDate;
   assert.equal((await run(signal))[0].status, 'newer_candidate_retained');
   assert.equal(preparations, 2);
-  assert.equal(reviews, 4);
+  assert.equal(reviews, 2);
 });
 
 test('the BMW nightly review uses the rebuilt candidate and retains the BMW baseline scope', async t => {
@@ -415,6 +420,8 @@ test('the BMW nightly review uses the rebuilt candidate and retains the BMW base
       const latest = JSON.parse(await readFile(join(root, 'latest.json'), 'utf8'));
       assert.equal(await readFile(join(root, latest.sha256, 'review', 'candidate.csv'), 'utf8'),
         'Product_Code,Buy_Price_EUR,MOQ\n07148905084,3.31,10\n');
+      await writeFile(join(root, latest.sha256, 'staging-review.json'),
+        JSON.stringify({ status: 'queued', releaseId: 'reviewed', published: false }));
       checked = true;
     },
   });
