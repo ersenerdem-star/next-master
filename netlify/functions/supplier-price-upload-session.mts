@@ -95,7 +95,9 @@ export default async (req: Request, _context: Context) => {
     if (typeof totalBytes !== "number" || !Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > 1073741824) {
       return json({ error: "File size must be between 1 byte and 1 GiB." }, 400);
     }
-    if (mode !== "replace") {
+    const productionDeltaAdmission = verifiedAdmissionEnabled && mode === "merge" && !reupload &&
+      supabaseUrl === "https://zjgueqijumzlfioihnkt.supabase.co" && new URL(req.url).origin === "https://portal.next-master.com";
+    if (mode !== "replace" && !productionDeltaAdmission) {
       return json({ error: "Verified supplier upload requires a complete replacement price list. Merge is not supported." }, 400);
     }
     if (sourceDate && !validDate(sourceDate)) return json({ error: "sourceDate must be a valid YYYY-MM-DD date." }, 400);
@@ -150,7 +152,7 @@ export default async (req: Request, _context: Context) => {
         rows = await admit();
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (!verifiedAdmissionEnabled || !sourceDate || !/UPLOAD_SESSION_NOT_RESUMABLE|UPLOAD_SOURCE_ALREADY_REGISTERED/.test(message)) throw error;
+        if (mode !== 'replace' || !verifiedAdmissionEnabled || !sourceDate || !/UPLOAD_SESSION_NOT_RESUMABLE|UPLOAD_SOURCE_ALREADY_REGISTERED/.test(message)) throw error;
         const historical = await historicalUpload();
         if (historical.previousUpload) return json({ ok: true, previousUpload: historical.previousUpload });
         throw error;

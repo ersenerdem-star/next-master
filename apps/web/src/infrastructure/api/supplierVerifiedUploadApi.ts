@@ -5,6 +5,11 @@ import {supplierVerifiedUploadTargetEnabled} from './supplierVerifiedUploadTarge
 import {computeSupplierUploadChecksum} from '../../shared/supplierUploadChecksum';
 
 export const verifiedSupplierUploadRequested = import.meta.env.VITE_SUPPLIER_PRICE_VERIFIED_UPLOAD_ENABLED === 'true';
+export function isVerifiedSupplierDeltaUploadEnabled() {
+ return isVerifiedSupplierUploadEnabled() &&
+  import.meta.env.VITE_NM_PRODUCTION_TARGET === 'zjgueqijumzlfioihnkt' &&
+  typeof window !== 'undefined' && window.location.origin === 'https://portal.next-master.com';
+}
 export function isVerifiedSupplierUploadEnabled() {
  return supplierVerifiedUploadTargetEnabled({enabled:import.meta.env.VITE_SUPPLIER_PRICE_VERIFIED_UPLOAD_ENABLED,
   productionEnabled:import.meta.env.VITE_SUPPLIER_PRICE_UPLOAD_PRODUCTION_ENABLED,
@@ -58,7 +63,7 @@ export type HistoricalUploadConfirmation = Pick<HistoricalUploadNotice,'previous
 export async function uploadVerifiedSupplierFile(file:File,input:{supplierId:string;brandId:string;mode:'replace'|'merge';sourceDate:string},
  signal:AbortSignal,onProgress:(p:UploadProgress)=>void,reupload?:HistoricalUploadConfirmation
 ):Promise<UploadStatus | {previousUpload:HistoricalUploadNotice}> {
- requireVerifiedSupplierReplaceMode(input.mode);
+ if(input.mode!=='merge'||!isVerifiedSupplierDeltaUploadEnabled())requireVerifiedSupplierReplaceMode(input.mode);
  requireTarget();
  if(!Number.isSafeInteger(file.size)||file.size<1||file.size>1073741824) throw Error('Select a file between 1 byte and 1 GiB.');
  if(!/\.(csv|xlsx)$/i.test(file.name)) throw Error('Select a CSV or XLSX file.');
