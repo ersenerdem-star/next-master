@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { build } from 'esbuild';
 import { createAutomaticFeedHandler } from '../../supabase/functions/automatic-supplier-feed/index.ts';
 
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
@@ -71,4 +72,21 @@ test('a mismatch or unprotected removals stay in review',async () => {
     assert.deepEqual(await (await submit()).json(),{status:'review',code:'FEED_COMPARISON_CHANGED'});
     assert.equal(calls.some(x=>x.action==='decide_supplier_price_delta_production'),false);
   }
+});
+
+test('the admin UI distinguishes a matching previous overlap receipt from publication',async () => {
+  const module=await build({entryPoints:['apps/web/src/shared/supplierReleaseReview.ts'],
+    bundle:true,write:false,format:'esm',platform:'node'});
+  const {parseReleaseAudit,releaseReviewState}=await import('data:text/javascript;base64,'+
+    Buffer.from(module.outputFiles[0].contents).toString('base64'));
+  const brand=releaseId;
+  const evidence={policy:'cross-brand-v3',checked:true,review_required:false,original_review_required:true,
+    selected_brand_id:brand,distinct_incoming_codes:100,ratio_threshold_percent:5,historical_brands:[],
+    brands:[{brand_id:stageId,brand_name:'Associated brand',matching_codes:20,sample_codes:[]}],
+    reused_overlap_decision_id:pubId};
+  const audit=parseReleaseAudit(evidence,brand);
+  assert.equal(audit.overlapApprovalReused,true);
+  assert.equal(releaseReviewState({status:'validated',audit}),'awaiting_publication');
+  assert.equal(parseReleaseAudit({...evidence,reused_overlap_decision_id:'unverified'},brand).reviewRequired,true);
+  assert.equal(parseReleaseAudit({...evidence,review_required:true},brand).reviewRequired,true);
 });

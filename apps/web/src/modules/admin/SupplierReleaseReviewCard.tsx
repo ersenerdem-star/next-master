@@ -48,6 +48,7 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
       {!row.audit?.checked && state!=='processing_interrupted' && state!=='previous_publication' && state!=='cancelled' ? <span>{tr?'Marka karşılaştırması henüz doğrulanmadı.':'Brand comparison has not yet been verified.'}</span> : null}
       {row.errorCode && state!=='cancelled' ? <strong className="error-text">{row.errorCode}</strong> : null}
       {row.audit?.overlapApproved?<p role="status">{tr?'Marka örtüşmesi bu dosya için süper yönetici tarafından onaylandı.':'Brand overlap was approved by a super administrator for this file.'}</p>:null}
+      {row.audit?.overlapApprovalReused?<p role="status">{tr?'Bu dosyadaki marka örtüşmesi önceki onayla eşleşti.':'This file’s brand overlap matched a previous approval.'}</p>:null}
       {row.errorMessage || visibleBrands.length || row.audit?.historicalBrands?.length ? <details className="supplier-release-technical-details">
         <summary>{tr?'Teknik ayrıntılar':'Technical details'}</summary>
         {row.errorMessage ? <span className="operations-subtle">{row.errorMessage}</span> : null}

@@ -4,6 +4,7 @@ export type ReleaseAudit = {
   checked: boolean; reviewRequired: boolean; totalCodes: number;
   reviewThresholdPercent?: number;
   overlapApproved?: boolean;
+  overlapApprovalReused?: boolean;
   historicalBrands?: ReleaseAudit['brands'];
   brands: {id: string; name: string; matches: number; percent: number; samples: string[]}[];
 };
@@ -88,7 +89,12 @@ export function parseReleaseAudit(value:unknown,brandId:string): ReleaseAudit | 
     && borgwarnerBrands.includes(a.selected_brand_name.trim().toUpperCase()) ? 50 : 5;
   const detected=n===0 || brands.some(b=>percentRule ? b.matches*100>n*threshold : b.matches>=5000 || (b.matches>=100 && b.matches*100>=n*80));
   const overlapApproved=a.superadmin_overlap_approved===true&&a.original_review_required===true&&a.review_required===false;
-  return {checked:true,reviewRequired:a.review_required || (detected&&!overlapApproved),totalCodes:n,brands,...(overlapApproved?{overlapApproved:true}:{}),...(percentRule ? {reviewThresholdPercent:threshold} : {}),...(historicalBrands ? {historicalBrands} : {})};
+  const overlapApprovalReused=percentRule&&a.original_review_required===true&&a.review_required===false
+    && typeof a.reused_overlap_decision_id==='string'
+    && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(a.reused_overlap_decision_id);
+  return {checked:true,reviewRequired:a.review_required || (detected&&!overlapApproved&&!overlapApprovalReused),totalCodes:n,brands,
+    ...(overlapApproved?{overlapApproved:true}:{}),...(overlapApprovalReused?{overlapApprovalReused:true}:{}),
+    ...(percentRule ? {reviewThresholdPercent:threshold} : {}),...(historicalBrands ? {historicalBrands} : {})};
 }
 export function releaseReviewState(row:ReleaseReviewRow) {
   if (row.status==='cancelled' && row.errorCode==='REVIEW_REJECTED') return 'rejected';
