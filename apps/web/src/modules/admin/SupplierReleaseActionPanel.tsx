@@ -86,7 +86,8 @@ export function SupplierReleaseActionView(p:ViewProps) {
       </div>:null}
       {ready?<p role="status">{tr?'Güncel sunucu kontrolü yayına hazır olduğunu doğruladı.':'The current server check confirms that this release is ready to publish.'}</p>
         :!cancelled&&!e.isCurrent&&!e.publicationBlocker&&!p.cancelling?<p>{tr?'Yayın için temiz ve güncel kontrol sonucu gerekiyor.':'Publication requires clear, current evidence.'}</p>:null}
-      {cancelled?null:!e.isCurrent?<>
+      {cancelled?null:e.isCurrent?<p role="status">{tr?'Bu sürüm şu anda aktif.':'This release is currently active.'}</p>
+        :e.mode==='merge'?<p>{tr?'Fark bazlı yayın temiz ve güncel kontrol tamamlandığında açılır.':'Difference-based publication becomes available after the current checks pass.'}</p>:<>
         <p>{tr?`${e.supplier} / ${e.brand} kapsamındaki fiyat listesinin tamamı bu dosyanın ${e.totalRows.toLocaleString('tr-TR')} satırıyla değiştirilecek.`
           :`The complete price list for ${e.supplier} / ${e.brand} will be replaced by the ${e.totalRows.toLocaleString('en-US')} rows in this file.`}</p>
         <label style={{display:'flex',gap:8,alignItems:'flex-start'}}><input type="checkbox" checked={p.confirmed} disabled={!ready||p.busy||p.loading} onChange={event=>p.onConfirm(event.target.checked)}/>
@@ -95,7 +96,7 @@ export function SupplierReleaseActionView(p:ViewProps) {
         <Button className={`supplier-publish-button${awaitingConfirmation?' supplier-publish-button--awaiting-confirmation':''}`} disabled={!ready||!p.confirmed||p.busy||p.loading} onClick={p.onPublish}>
           {awaitingConfirmation?(tr?'Devam etmek için onay kutusunu işaretleyin':'Tick the confirmation box to continue'):(tr?'Onayla ve yayınla':'Confirm and publish')}
         </Button>
-      </>:<p role="status">{tr?'Bu sürüm şu anda aktif.':'This release is currently active.'}</p>}
+      </>}
     </>:null}
     {(['review','publish'] as const).map(kind=>{
       const r=records[kind];if(!r)return null;
