@@ -16,7 +16,7 @@ import {readWilminkHtml,WILMINK_SCAN,WILMINK_VICTOR_REINZ_SOURCE,safeWilminkObse
 import {runWilminkDiscovery,wilminkProvider} from './wilmink-discovery-worker.mts';
 import {budgetedCatalogFetch,CatalogSourceDeferred,deferCatalogSourceJob} from './source-request-budget.mts';
 import {readVagSparetoObservation,VAG_SPARETO_ADAPTER} from './vag-spareto-review.mts';
-import {readVictorReinzSparetoObservation,reuseRecentVictorReinzObservation,VICTOR_REINZ_SPARETO_ADAPTER} from './victor-reinz-spareto-review.mts';
+import {readVictorReinzSparetoObservation,reuseRecentVictorReinzObservation,verifyVictorReinzPublicationImage,VICTOR_REINZ_SPARETO_ADAPTER} from './victor-reinz-spareto-review.mts';
 import {readVictorReinzWilminkReview} from './wilmink-victor-reinz-review.mts';
 import {catalogRowFailure} from './catalog-row-failures.mjs';
 export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,providerFactory=brandOfficialProvider,fetchSecondary=fetchExactSparetoSecondary,fetchSecondaryPage=fetchSparetoSecondaryPage,fetchWilmink=fetchKnorrWilminkReview,delayMs=1100}:any){
@@ -51,6 +51,11 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
   .select('source_key,is_active,license_posture,robots_posture,rate_limit_posture,credential_boundary,metadata')
   .eq('organization_id',organizationId).eq('source_key',WILMINK_VICTOR_REINZ_SOURCE).maybeSingle():null;
  if(victorWilmink?.error)console.warn('WILMINK_VICTOR_REINZ_SOURCE_LOOKUP_FAILED');
+ const victorImagePublication=victorReinzReview?await db.from('catalog_external_sources').select('source_key')
+  .eq('organization_id',organizationId).eq('source_key','spareto_victor_reinz_image_description_publication')
+  .eq('is_active',true).eq('license_posture','allowed')
+  .contains('metadata',{automatic_apply:true,automatic_application_policy:'victor-reinz-receipt-missing-only.v1',
+   public_republication:true,existing_cards_only:true,missing_fields_only:true,field_policy:['image_url']}).maybeSingle():null;
  const officialBudgetGroup=provider?.budgetGroup;
  const officialFetch=officialBudgetGroup?budgetedCatalogFetch(db,officialBudgetGroup):undefined;
  const monroeCandidate=monroe&&job.manifest.adapter===MONROE_DISCOVERY_REVIEW_ADAPTER;
@@ -138,6 +143,23 @@ export async function runBrandJob({db,organizationId,jobId,maxMs=8*60*1000,provi
      before:{},fields:{},replacements:[],unavailable:rowReason,canonicalWrite:false,
      ...(victorReinzReview?{lifecycle:catalogLifecycleReview({}, {unavailable:rowReason})}:{}),
      ...(victorFollowup?{wilminkFollowup:{jobId:input.wilminkJobId,ean:input.expectedEan}}:{})};
+   }
+  }
+  if(victorImagePublication?.data&&!observation.unavailable&&observation.imageEvidence?.candidates?.length===1){
+   const target=await db.from('catalog_products').select('image_url').eq('organization_id',organizationId)
+    .eq('brand_id',brand.data.id).eq('product_code',item.product_code).maybeSingle();
+   if(target.data&&!target.data.image_url?.trim()){
+    try{
+     const verified=await verifyVictorReinzPublicationImage(observation,budgetedCatalogFetch(db,'spareto'));
+     if(verified)observation={...observation,publicationImage:verified};
+    }catch(error){
+     if(error instanceof CatalogSourceDeferred){
+      await save('observed',false);
+      throw error;
+     }
+     // A failed image request leaves the product receipt usable for other fields.
+     console.warn('VICTOR_REINZ_IMAGE_HEAD_UNAVAILABLE');
+    }
    }
   }
   await save('reviewed',true);

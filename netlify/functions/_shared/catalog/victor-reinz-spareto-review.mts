@@ -9,7 +9,7 @@ export function validateVictorReinzSparetoItem(code:unknown,sourceUrl:unknown){
     typeof sourceUrl!=='string'||sourceUrl.length>250){
   throw Error('VICTOR_REINZ_SPARETO_ITEM_INVALID');
  }
- const match=sourceUrl.match(/^https:\/\/spareto\.com\/products\/reinz-[a-z0-9-]+\/(\d{2}-\d{5}-\d{2})$/);
+ const match=sourceUrl.match(/^https:\/\/spareto\.com\/products\/(?:victor-)?reinz-[a-z0-9-]+\/(\d{2}-\d{5}-\d{2})$/);
  if(match?.[1]!==code)throw Error('VICTOR_REINZ_SPARETO_ITEM_INVALID');
  return {code,sourceUrl};
 }
@@ -56,4 +56,21 @@ export function reuseRecentVictorReinzObservation({
  }
  const {wilminkReview:_,...spareto}=previous;
  return {...spareto,primaryEvidence:{mode:'recent_review',jobId:priorJobId}};
+}
+
+export async function verifyVictorReinzPublicationImage(
+ observation:{code:string;fingerprint:string;imageEvidence?:{scope:string;candidates:string[]}},
+ fetchImpl:typeof fetch,
+){
+ const evidence=observation.imageEvidence;
+ if(evidence?.scope!=='primary_product_meta'||evidence.candidates.length!==1||
+    !/^\d{2}-\d{5}-\d{2}$/.test(observation.code)||!(/^[a-f0-9]{64}$/).test(observation.fingerprint))return;
+ const url=evidence.candidates[0];
+ const path=new RegExp('^https://cdn[.]spareto[.]com/variants/images(?:_webp)?/[A-Za-z0-9/_-]*/'+
+  observation.code+'(?:[-_][A-Za-z0-9_-]+)?[.](?:jpe?g|png|webp)(?:[?][0-9]+)?$','i');
+ if(!path.test(url)||/(?:placeholder|no[-_]?image|default)/i.test(url))return;
+ const response=await fetchImpl(url,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(2500)});
+ const mediaType=response.headers.get('content-type');
+ if(response.status!==200||response.url!==url||!/^image\/(?:jpeg|jpg|png|webp)(?:;|$)/i.test(mediaType??''))return;
+ return {policy:'victor-reinz-image-head.v1',status:'verified',url,fingerprint:observation.fingerprint};
 }
