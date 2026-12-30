@@ -25,6 +25,7 @@ src/**
 !src/romany-staging-review.mjs
 !src/romany-webdav.mjs
 !src/supplier-daily-source.mjs
+!src/supplier-automatic-feed.mjs
 !src/worker-service.mjs
 !src/worker-target.mjs
 !src/workflow-failure-observer.mjs

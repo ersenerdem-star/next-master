@@ -5,7 +5,7 @@ import { nextSupplierWake, runDailySupplierSource } from './supplier-daily-sourc
 
 test('Render ships the scheduler imported by both source watchers', () => {
   const allowlist = readFileSync(new URL('../.dockerignore', import.meta.url), 'utf8').split(/\r?\n/);
-  for (const entry of ['romany-webdav.mjs', 'leyo-price-watch.mjs', 'supplier-daily-source.mjs']) {
+  for (const entry of ['romany-webdav.mjs', 'leyo-price-watch.mjs', 'supplier-daily-source.mjs', 'supplier-automatic-feed.mjs']) {
     assert.ok(allowlist.includes('!src/' + entry), entry);
   }
 });
