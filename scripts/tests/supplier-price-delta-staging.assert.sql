@@ -68,13 +68,13 @@ begin
     then raise exception 'preview altered the pointer or returned wrong differences: %',view_result; end if;
 
     begin
-      perform public.decide_supplier_price_delta_staging(candidate,gen_random_uuid(),'publish',gen_random_uuid(),null,0,1,null);
+      perform supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,gen_random_uuid(),'publish',gen_random_uuid(),null,0,1,null);
       raise exception 'stale comparison was accepted';
     exception when raise_exception then
       if sqlerrm<>'STAGING_PUBLICATION_STALE_REVIEW' then raise; end if;
     end;
     begin
-      perform public.decide_supplier_price_delta_staging(candidate,gen_random_uuid(),'publish',base,null,0,1,gen_random_uuid());
+      perform supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,gen_random_uuid(),'publish',base,null,0,1,gen_random_uuid());
       raise exception 'forged removal approval was accepted';
     exception when raise_exception then
       if sqlerrm<>'STAGING_PUBLICATION_REMOVALS_NOT_APPROVED' then raise; end if;
@@ -82,18 +82,26 @@ begin
     approval:=null;
     if preserve then
       begin
-        perform public.decide_supplier_price_delta_staging(candidate,gen_random_uuid(),'approve_removals',base,null,0,1,null);
+        perform supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,gen_random_uuid(),'approve_removals',base,null,0,1,null);
         raise exception 'protected removals were approved';
       exception when raise_exception then
         if sqlerrm<>'STAGING_PUBLICATION_REMOVALS_NOT_ALLOWED' then raise; end if;
       end;
     else
       approval:=gen_random_uuid();
-      receipt:=public.decide_supplier_price_delta_staging(candidate,approval,'approve_removals',base,null,0,1,null);
+      receipt:=supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,approval,'approve_removals',base,null,0,1,null);
       if receipt->>'published'<>'false' or exists(select 1 from public.supplier_current_price_pointers
         where organization_id=org and brand_id=brand) then raise exception 'removal approval published a list'; end if;
     end if;
-    receipt:=public.decide_supplier_price_delta_staging(candidate,decision,'publish',base,null,0,1,approval);
+    if preserve then
+      receipt:=public.decide_supplier_price_delta_staging(candidate,gen_random_uuid(),'publish',base,null,0,1,null);
+      if receipt->>'status'<>'queued' or receipt->>'published'<>'false' then
+        raise exception 'background publication was not safely queued';
+      end if;
+    end if;
+    -- Call the transactional worker directly for the synthetic fixture. The
+    -- enclosing rollback also removes the queued job before cron can see it.
+    receipt:=supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,decision,'publish',base,null,0,1,approval);
     if receipt->>'published'<>'true' or (receipt->>'removed')::int<>(case when preserve then 0 else 1 end)
     then raise exception 'wrong publication receipt: %',receipt; end if;
     select release_id into active_release from public.supplier_current_price_pointers where organization_id=org and brand_id=brand;
@@ -106,7 +114,7 @@ begin
     then raise exception 'active staged projection is wrong'; end if;
     if not exists(select 1 from supplier_manual_price_internal.entries where organization_id=org and brand_id=brand and exact_code=tag||'UPDATE' and active and buy_price=45)
     then raise exception 'manual price did not remain active'; end if;
-    if public.decide_supplier_price_delta_staging(candidate,decision,'publish',base,null,0,1,approval)->>'replayed'<>'true'
+    if supplier_price_ingestion_internal.apply_staging_delta_decision(candidate,decision,'publish',base,null,0,1,approval)->>'replayed'<>'true'
     then raise exception 'retry did not replay the receipt'; end if;
   end loop;
 end $test$;
