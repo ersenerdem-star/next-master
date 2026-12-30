@@ -135,29 +135,12 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
   }
 
   async function equivalentStagingReview(checksum, target, receipt, manifest, signal) {
-    const query = new URLSearchParams({
-      select: 'release_id,supplier_price_releases!inner(id)',
-      organization_id: 'eq.' + org, checksum_sha256: 'eq.' + checksum, status: 'eq.uploaded',
-      'supplier_price_releases.supplier_id': 'eq.' + target.supplier,
-      'supplier_price_releases.brand_id': 'eq.' + target.brand,
-      'supplier_price_releases.total_rows': 'eq.' + receipt.candidateRows,
-      'supplier_price_releases.status': 'in.(uploaded,parsing,validated)',
-      limit: '5',
-    });
-    const response = await request('/rest/v1/supplier_price_upload_sessions?' + query, { method: 'GET', signal });
-    if (!response.ok) throw Error('ROMANY_REVIEW_EQUIVALENT_LOOKUP');
-    for (const { release_id: id } of await response.json()) {
-      if (!uuid.test(id)) continue;
-      const response = await request('/rest/v1/supplier_release_review_impacts?release_id=eq.' + id +
-        '&select=baseline_kind,baseline_version', { method: 'GET', signal });
-      if (!response.ok) throw Error('ROMANY_REVIEW_EQUIVALENT_LOOKUP');
-      const [impact] = await response.json();
-      if (impact && (impact.baseline_version === manifest?.version ||
-          (manifest?.kind === 'first' && manifest.rowCount === 0 && impact.baseline_kind === 'first'))) {
-        return { status: 'already_reviewed_in_staging', releaseId: id, published: false };
-      }
-    }
-    throw Error('ROMANY_REVIEW_EXISTING_SOURCE');
+    const releaseId = await rpc('find_romany_equivalent_staging_review', {
+      input_brand: target.brand, input_checksum: checksum, input_rows: receipt.candidateRows,
+      input_baseline: manifest?.version ?? null, input_first_list: manifest?.kind === 'first' && manifest.rowCount === 0,
+    }, signal);
+    if (!uuid.test(releaseId ?? '')) throw Error('ROMANY_REVIEW_EXISTING_SOURCE');
+    return { status: 'already_reviewed_in_staging', releaseId, published: false };
   }
 
   async function reviewSnapshot(root, slug, target, fileSha, baselines, signal) {
