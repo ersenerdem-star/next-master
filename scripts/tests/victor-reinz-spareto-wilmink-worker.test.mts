@@ -110,6 +110,7 @@ test('Victor Reinz follow-up uses the Spareto quota and continues after changed 
    const query = {
     select(){return query;},
     eq(column:string,value:unknown){filters.set(column,value);return query;},
+    contains(column:string,value:unknown){filters.set(column,value);return query;},
     async single(){
      assert.equal(filters.get('organization_id'),organizationId);
      switch(table){
@@ -129,6 +130,13 @@ test('Victor Reinz follow-up uses the Spareto quota and continues after changed 
     async maybeSingle(){
      assert.equal(filters.get('organization_id'),organizationId);
      if(table==='catalog_external_sources'){
+      if(filters.get('source_key')==='spareto_victor_reinz_image_description_publication'){
+       assert.deepEqual(filters.get('metadata'),{
+        automatic_apply:true,automatic_application_policy:'victor-reinz-receipt-missing-only.v1',
+        public_republication:true,existing_cards_only:true,missing_fields_only:true,field_policy:['image_url'],
+       });
+       return {data:null};
+      }
       assert.equal(filters.get('source_key'),WILMINK_VICTOR_REINZ_SOURCE);
       return {data:wilmink};
      }
