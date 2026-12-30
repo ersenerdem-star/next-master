@@ -134,6 +134,32 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
     }
   }
 
+  async function equivalentStagingReview(checksum, target, receipt, manifest, signal) {
+    const query = new URLSearchParams({
+      select: 'release_id,supplier_price_releases!inner(id)',
+      organization_id: 'eq.' + org, checksum_sha256: 'eq.' + checksum, status: 'eq.uploaded',
+      'supplier_price_releases.supplier_id': 'eq.' + target.supplier,
+      'supplier_price_releases.brand_id': 'eq.' + target.brand,
+      'supplier_price_releases.total_rows': 'eq.' + receipt.candidateRows,
+      'supplier_price_releases.status': 'in.(uploaded,parsing,validated)',
+      limit: '5',
+    });
+    const response = await request('/rest/v1/supplier_price_upload_sessions?' + query, { method: 'GET', signal });
+    if (!response.ok) throw Error('ROMANY_REVIEW_EQUIVALENT_LOOKUP');
+    for (const { release_id: id } of await response.json()) {
+      if (!uuid.test(id)) continue;
+      const response = await request('/rest/v1/supplier_release_review_impacts?release_id=eq.' + id +
+        '&select=baseline_kind,baseline_version', { method: 'GET', signal });
+      if (!response.ok) throw Error('ROMANY_REVIEW_EQUIVALENT_LOOKUP');
+      const [impact] = await response.json();
+      if (impact && (impact.baseline_version === manifest?.version ||
+          (manifest?.kind === 'first' && manifest.rowCount === 0 && impact.baseline_kind === 'first'))) {
+        return { status: 'already_reviewed_in_staging', releaseId: id, published: false };
+      }
+    }
+    throw Error('ROMANY_REVIEW_EXISTING_SOURCE');
+  }
+
   async function reviewSnapshot(root, slug, target, fileSha, baselines, signal) {
     const snapshot = join(root, fileSha);
     const receipt = await readJson(join(snapshot, 'receipt.json'));
@@ -173,35 +199,41 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
           input_checksum_sha256: checksum, input_idempotency_key: verifyIdentity
             ? `${sourceName.toLowerCase()}-source:${slug}:${fileSha}:${checksum}` : `romany-source:${fileSha}:${checksum}`,
           input_mode: confirmedFullList ? 'replace' : 'merge', input_source_date: receipt.sourceDate,
-        }, signal);
-        if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
-            !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
-        const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
-        const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
-        const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
-        if (!upload.ok) {
-          const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
-          if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
-            throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
-          }
-        }
-        if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
-        const link = await request('/auth/v1/admin/generate_link', {
-          body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
+        }, signal).catch(async error => {
+          if (error.message !== 'ROMANY_REVIEW_EXISTING_SOURCE' || !verifyIdentity || sourceName !== 'Romany') throw error;
+          review = await equivalentStagingReview(checksum, target, receipt, manifest, signal);
+          return null;
         });
-        if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
-        const { hashed_token: tokenHash } = await link.json();
-        const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
-        if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
-        const { access_token: token } = await auth.json();
-        const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-        if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
-        const queued = await rpc('request_supplier_price_upload_verification', {
-          input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
-          input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
-        }, signal);
-        if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
-        review = { status: queued.status, releaseId: session.release_id, published: false };
+        if (session) {
+          if (!uuid.test(session.session_id ?? '') || !uuid.test(session.release_id ?? '') || session.storage_bucket !== bucket ||
+              !session.storage_object_path?.startsWith(`${org}/supplier-price/${session.session_id}/`)) throw Error('ROMANY_REVIEW_SCOPE');
+          const objectPath = session.storage_object_path.split('/').map(encodeURIComponent).join('/');
+          const storagePath = `/storage/v1/object/${bucket}/${objectPath}`;
+          const upload = await request(storagePath, { body: file, contentType: 'text/csv', signal });
+          if (!upload.ok) {
+            const existing = await request(`/storage/v1/object/authenticated/${bucket}/${objectPath}`, { method: 'GET', signal });
+            if (!existing.ok || createHash('sha256').update(Buffer.from(await existing.arrayBuffer())).digest('hex') !== checksum) {
+              throw Error(`ROMANY_REVIEW_STORAGE_${upload.status}`);
+            }
+          }
+          if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
+          const link = await request('/auth/v1/admin/generate_link', {
+            body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
+          });
+          if (!link.ok) throw Error('ROMANY_REVIEW_AUTH_LINK');
+          const { hashed_token: tokenHash } = await link.json();
+          const auth = await request('/auth/v1/verify', { body: { type: 'magiclink', token_hash: tokenHash }, signal });
+          if (!auth.ok) throw Error('ROMANY_REVIEW_AUTH_VERIFY');
+          const { access_token: token } = await auth.json();
+          const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+          if (claims.sub !== actor || claims.iss !== `${origin}/auth/v1` || !uuid.test(claims.session_id ?? '')) throw Error('ROMANY_REVIEW_AUTH_SCOPE');
+          const queued = await rpc('request_supplier_price_upload_verification', {
+            input_session_id: session.session_id, input_actor_id: actor, input_organization_id: org,
+            input_auth_session_id: claims.session_id, input_token_iat: claims.iat, input_token_exp: claims.exp,
+          }, signal);
+          if (queued.release_id !== session.release_id || queued.published !== false) throw Error('ROMANY_REVIEW_QUEUE_SCOPE');
+          review = { status: queued.status, releaseId: session.release_id, published: false };
+        }
       }
     }
     if (reconsider) {

@@ -9,10 +9,32 @@ import { prepareRomanyWorkbook } from './romany-price-workbook.mjs';
 import { collectRomanySources, romanyExpandedStagingWatch, romanySourceConfig } from './romany-webdav.mjs';
 import { parseNormalizedSupplierPriceRowsFromXlsx } from './streaming-xlsx.mjs';
 import { selectRomanyFolderSources } from './romany-folder.mjs';
-import { romanyBrandRecipes, romanySourceArchive, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
+import { romanyBrandRecipes, romanyFolderProfiles, romanySourceArchive, watchedRomanyBrandRecipes } from './romany-brand-profiles.mjs';
 import { romanyStagingReview } from './romany-staging-review.mjs';
 import { createRomanyBaselineSync } from './romany-baseline-sync.mjs';
 import { gzipSync, gunzipSync } from 'node:zlib';
+
+test('new Materom layouts bind the verified code and EUR columns', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-current-layouts-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = [
+    ['mann', 'Mann', ['MANN-FILTER', 'CODE', 'PRICE_EUR'], ['BF 1018/1', 'BF10181', 3.124], 'BF10181,3.12'],
+    ['elring', 'Elring', ['Elring Reference', 'Elring Reference', 'MOQ', 'PRICE_EUR'], ['000.162', '000162', 2, 3.126], '000.162,3.13,2'],
+    ['filtron', 'Filtron', ['Part No', 'Part No', 'Filter type', 'MOQ', 'PRICE_EUR'], ['AD 785/1', 'AD7851', 'AIR DRYER', 4, 3.126], 'AD7851,3.13,4'],
+    ['nissan', 'Nissan', ['Part', 'PRICE_EUR'], ['AY00AUJ50R', 3.126], 'AY00AUJ50R,3.13'],
+  ];
+  for (const [slug, brand, headers, values, expected] of fixture) {
+    const profile = romanyFolderProfiles.get(slug) ?? romanyBrandRecipes.find(([key]) => slug === key)[4];
+    const workbook = new ExcelJS.Workbook();
+    workbook.addWorksheet('Sheet1').addRows([headers, values]);
+    const input = join(root, slug + '.xlsx');
+    const outputDirectory = join(root, slug);
+    await workbook.xlsx.writeFile(input);
+    const result = await prepareRomanyWorkbook(input, { brand, profile, sourceDate: '2026-12-21', outputDirectory });
+    assert.equal(result.candidateRows, 1);
+    assert.equal((await readFile(join(outputDirectory, 'candidate.csv'), 'utf8')).trimEnd().split('\n')[1], expected);
+  }
+});
 
 test('a shared workbook yields only the selected brand and preserves MOQ on the candidate', async t => {
   const root = await mkdtemp(join(tmpdir(), 'romany-brand-split-'));

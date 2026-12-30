@@ -69,6 +69,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
     const canonicalBmwCodes = restoreBmwCodes ? [...bmwLeadingZeroCodes.values()] : [];
     const canonicalBmwCodeList = canonicalBmwCodes.map(code => "'" + code + "'").join(',');
     const worksheets = [];
+    let alternateMoq = false;
     for await (const worksheet of workbookReader(input)) {
       const result = { name: worksheet.name, rows: 0, excluded: 0 };
       worksheets.push(result);
@@ -78,6 +79,14 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
         if (values.every(value => value == null || String(value).trim() === '')) continue;
         if (!columns) {
           const headers = values.map(value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ')).map(value => value === 'COD' ? 'CODE' : value);
+          const layout = profile?.alternateLayout;
+          if (layout && layout.headers.every((name, index) => headers[index] === name) &&
+              headers.filter(Boolean).length === layout.headers.length) {
+            alternateMoq ||= layout.moq !== undefined;
+            columns = { code: layout.code, price: layout.price, moq: layout.moq ?? -1, brand: -1,
+              mapped: new Set(layout.headers.map((_, index) => index)) };
+            continue;
+          }
           const brandIndex = profile?.inferredBrandColumn;
           if (brandIndex !== undefined && profile.headers.every((name, index) => index === brandIndex
             ? !headers[index] || headers[index] === name
@@ -179,7 +188,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
       select product_code,sheet,source_row,excluded_reason from observations where excluded_reason is not null order by rowid`).iterate());
     // The verified intake binds the brand and source date once on the upload
     // session. Keeping them in the receipt also keeps large candidates compact.
-    const hasMoq = Boolean(profile?.moq || (profile?.discoverColumns && db.prepare('select 1 from observations where moq is not null limit 1').get()));
+    const hasMoq = Boolean(alternateMoq || profile?.moq || (profile?.discoverColumns && db.prepare('select 1 from observations where moq is not null limit 1').get()));
     await writeCsv(join(outputDirectory, 'candidate.csv'), ['Product_Code','Buy_Price_EUR', ...(hasMoq ? ['MOQ'] : [])], db.prepare(`
       select ${restoreBmwCodes ? `case when g.code in (${canonicalBmwCodeList}) then g.code else` : ''}
         (select o.product_code from observations o where o.code=g.code and o.cents is not null
