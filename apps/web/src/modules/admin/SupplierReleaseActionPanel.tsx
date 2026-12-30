@@ -1,3 +1,4 @@
+import {SupplierReleaseDeltaPanel, productionDeltaAvailable} from './SupplierReleaseDeltaPanel';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '../../presentation/components/common/Button';
 import {supplierReleaseActionsClient,SupplierReleaseActionError} from '../../infrastructure/api/supplierReleaseActionsApi';
@@ -229,6 +230,9 @@ export function SupplierReleaseActionPanel({releaseId,tr,onChanged}:{releaseId:s
       busyRef.current=false;
       if(alive.current){setBusy(false);setCancelling(false);}
     }
+  }
+  if(evidence?.mode==='merge'&&productionDeltaAvailable()&&evidence.status==='validated'&&!evidence.canReview) {
+    return <SupplierReleaseDeltaPanel releaseId={releaseId} tr={tr} manualReviewPending={false} onChanged={onChanged}/>;
   }
   return <SupplierReleaseActionView tr={tr} evidence={evidence} records={records} error={error} loading={loading} busy={busy} cancelling={cancelling}
     confirmed={confirmed} reason={reason} onConfirm={setConfirmed} onReason={setReason} onRefresh={()=>void load()}

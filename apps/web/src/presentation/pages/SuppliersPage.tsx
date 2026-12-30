@@ -35,7 +35,7 @@ import {
 import { formatBrandAwareProductCode } from "../../shared/productCodeDisplay";
 import { downloadSupplierTemplate, VERIFIED_SUPPLIER_IMPORT_COLUMNS } from "../../shared/importTemplates";
 import { useI18n } from "../../i18n/I18nProvider";
-import {uploadVerifiedSupplierFile,fetchVerifiedUploadStatus,fetchVerifiedSupplierUploadOptions,isVerifiedSupplierUploadEnabled,verifiedSupplierUploadRequested,
+import {uploadVerifiedSupplierFile,fetchVerifiedUploadStatus,fetchVerifiedSupplierUploadOptions,isVerifiedSupplierUploadEnabled,isVerifiedSupplierDeltaUploadEnabled,verifiedSupplierUploadRequested,
   type HistoricalUploadNotice, type HistoricalUploadConfirmation} from "../../infrastructure/api/supplierVerifiedUploadApi";
 import {supplierUploadStatusView,type UploadProgress} from "../../shared/supplierUploadProtocol";
 import { fetchSupplierPriceUsage, setSupplierPriceUsage, type SupplierPriceUsage } from "../../infrastructure/api/supplierPriceUsageApi";
@@ -330,7 +330,7 @@ export function SuppliersPage() {
   const freshnessOptions = freshnessValues.map((value) => ({ value, label: p(`suppliers.freshness.${value}`) }));
   const importModeOptions = [
     { value: "replace", label: p("suppliers.importModes.replace") },
-    ...(verifiedSupplierUploadRequested ? [] : [{ value: "merge", label: p("suppliers.importModes.merge") }]),
+    ...(verifiedSupplierUploadRequested && !isVerifiedSupplierDeltaUploadEnabled() ? [] : [{ value: "merge", label: p("suppliers.importModes.merge") }]),
   ];
   const selectableSupplierOptions = suppliers.map((supplier) => ({
     value: supplier.supplier_id,
@@ -479,7 +479,7 @@ export function SuppliersPage() {
 
     if(verifiedUploadEnabled) {
       if(uploadController.current) return;
-      if(importMode !== 'replace') {
+      if(importMode !== 'replace' && !(importMode==='merge'&&isVerifiedSupplierDeltaUploadEnabled())) {
         const message='Verified supplier upload requires a complete replacement price list. Merge is not supported.';
         setError(message);actionFeedback.fail(message);return;
       }
@@ -514,7 +514,7 @@ export function SuppliersPage() {
           }
         }
         const result=await uploadVerifiedSupplierFile(uploadFile,{supplierId:importSupplierId,brandId:brand.id,
-          mode:importMode,sourceDate:uploadSourceDate},controller.signal,
+          mode:importMode==='merge'?'merge':'replace',sourceDate:uploadSourceDate},controller.signal,
           progress=>{setVerifiedProgress(progress);setStatus(progress.message);},reupload);
         if ('previousUpload' in result) {
           const notice=result.previousUpload;
