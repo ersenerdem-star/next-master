@@ -55,7 +55,8 @@ export async function runDailySupplierSource({ supplier, env, signal, scan, fetc
           input_day: claim.sourceDay, input_token: claim.token, input_ok: checked,
         });
         if (!saved) throw Error('SUPPLIER_DAILY_RUN_RECEIPT_MISSING');
-        log(JSON.stringify({ stage: 'supplier-daily-source', supplier, day: claim.sourceDay, status: 'completed', checked }));
+        log(JSON.stringify({ stage: 'supplier-daily-source', supplier, day: claim.sourceDay,
+          status: checked ? 'completed' : 'completed_with_errors', checked }));
       }
 
       const notice = await rpc('prepare_supplier_daily_source_notice');

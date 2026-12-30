@@ -409,6 +409,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     };
   if (process.argv.includes('--once')) {
     try { await scan(); }
-    catch (error) { if (!controller.signal.aborted) log('needs_attention', { error: errorCode(error) }); }
+    catch (error) {
+      if (!controller.signal.aborted) {
+        log('needs_attention', { error: errorCode(error) });
+        process.exitCode = 1;
+      }
+    }
   } else await runDailySupplierSource({ supplier: 'Leyo', env, signal: controller.signal, scan });
 }

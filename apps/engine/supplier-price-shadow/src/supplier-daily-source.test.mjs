@@ -75,3 +75,24 @@ test('midnight intake and morning notice are separate, with durable claims', asy
     } });
   assert.deepEqual({ scans, delivered, acknowledged }, { scans: 1, delivered: 1, acknowledged: 1 });
 });
+
+test('a failed brand scan persists and logs a failed daily result', async () => {
+  const controller = new AbortController();
+  const env = { SUPABASE_URL: 'https://kaxsqafdevabkxofwdod.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'unit-test' };
+  const logs = [];
+  const fetchSource = async (url, options) => {
+    const rpc = url.split('/').at(-1);
+    if (rpc === 'claim_supplier_daily_source_run') return Response.json({ sourceDay: '2026-12-30', token: 'run' });
+    if (rpc === 'finish_supplier_daily_source_run') {
+      assert.equal(JSON.parse(options.body).input_ok, false);
+      return Response.json(true);
+    }
+    assert.equal(rpc, 'prepare_supplier_daily_source_notice');
+    return Response.json(null);
+  };
+  await runDailySupplierSource({ supplier: 'Leyo', env, signal: controller.signal, fetchSource,
+    scan: async () => { throw Error('LEYO_PRICE_LISTS_NEED_ATTENTION'); },
+    log: line => logs.push(JSON.parse(line)), sleep: async () => controller.abort() });
+  assert.equal(logs.find(entry => entry.status === 'completed_with_errors')?.checked, false);
+  assert.equal(logs.some(entry => entry.status === 'completed'), false);
+});
