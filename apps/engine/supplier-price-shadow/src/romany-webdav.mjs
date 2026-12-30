@@ -172,7 +172,7 @@ export async function collectRomanySources(config, {
 
 export function romanyExpandedStagingWatch(config, env, {
   fetchSource = fetch, prepare = prepareRomanyWorkbook, reviewFactory = romanyStagingReview,
-  onlyBrands,
+  onlyBrands, automaticFeed = false,
 } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1' || env.SUPABASE_URL !== 'https://kaxsqafdevabkxofwdod.supabase.co' ||
       env.NM_PRODUCTION_TARGET || env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') return null;
@@ -217,7 +217,7 @@ export function romanyExpandedStagingWatch(config, env, {
         target = { name: source.brand, brand: brand.id, supplier: romanyBatchSupplier, baseline: source.profile.baseline };
       }
       const review = reviewFactory(settings, fetchSource, {
-        reviewTargets: new Map([[source.slug, { ...target, archive }]]), verifyIdentity: true,
+        reviewTargets: new Map([[source.slug, { ...target, archive }]]), verifyIdentity: true, automaticFeed,
       });
       const previousReview = await priorReceipt(join(savedRoot, result.sha256, 'staging-review.json'));
       if (previousReview?.releaseId) {
@@ -284,9 +284,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (!review) throw Error('ROMANY_STAGING_TARGET_REQUIRED');
       process.exitCode = Number((await review(controller.signal)).some(result => result.status === 'needs_attention'));
     } else {
-      const stageReview = romanyStagingReview(process.env);
       const watch = process.argv.includes('--watch');
-      const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env);
+      const stageReview = romanyStagingReview(process.env, fetch, { verifyIdentity:watch, automaticFeed:watch });
+      const expandedWatch = watch && romanyExpandedStagingWatch(config, process.env, { automaticFeed:true });
       const scan = async () => {
         const signal = controller.signal;
         const sourceList = watch
@@ -299,7 +299,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         if ([...results, ...expanded].some(result => result.status === 'needs_attention')) throw Error('ROMANY_PRICE_LISTS_NEED_ATTENTION');
         return results;
       };
-      if (watch) await runDailySupplierSource({ supplier: 'Romany', env: process.env, signal: controller.signal, scan });
+      if (watch) await runDailySupplierSource({ supplier: 'Romany', env: process.env, signal: controller.signal, scan, enableAutomaticFeed:true });
       else await scan();
     }
   } catch (error) {

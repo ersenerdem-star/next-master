@@ -35,7 +35,7 @@ async function hashFile(path) {
   return digest.digest('hex');
 }
 
-export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false, suppliedBaseline, firstList = false, sourceName = 'Romany' } = {}) {
+export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets = targets, verifyIdentity = false, retryArchived = false, suppliedBaseline, firstList = false, sourceName = 'Romany', automaticFeed = false } = {}) {
   if (env.ROMANY_STAGING_REVIEW_ENABLED !== '1') return null;
   if (env.SUPABASE_URL !== origin || !env.SUPABASE_SERVICE_ROLE_KEY || env.NM_PRODUCTION_TARGET ||
       env.SUPPLIER_PRICE_TARGET_ENVIRONMENT === 'production') throw Error('ROMANY_REVIEW_STAGING_TARGET_REQUIRED');
@@ -206,6 +206,11 @@ export function romanyStagingReview(env, fetchRequest = fetch, { reviewTargets =
             }
           }
           if (automaticImpact) await recordImpact({ slug, path, receipt, releaseId: session.release_id, confirmedFullList, manifest, signal });
+          if (automaticFeed && verifyIdentity && manifest && !confirmedFullList && !receipt.requiresReview && !receipt.partialReview) {
+            await rpc('register_staging_automatic_supplier_feed', {
+              input_release: session.release_id, input_provider: sourceName, input_source_sha256: fileSha,
+            }, signal);
+          }
           const link = await request('/auth/v1/admin/generate_link', {
             body: { type: 'magiclink', email: 'staging-test-20261006@example.com' }, signal,
           });

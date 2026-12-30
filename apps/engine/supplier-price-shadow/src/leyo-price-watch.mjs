@@ -354,7 +354,8 @@ async function reviewPreparedLeyoSource({ slug, target, env, snapshot, scratch, 
   await writeFile(join(scratch, slug, 'latest.json'), JSON.stringify(metadata), { mode: 0o600 });
   const review = romanyStagingReview({
     ...env, ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1', ROMANY_CONFIRMED_FULL_LIST_SHA256: '',
-  }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline, firstList: manifest.kind === 'first' });
+  }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline,
+    firstList: manifest.kind === 'first', automaticFeed: env.LEYO_SCHEDULED_SCAN === '1' });
   await review(scratch, signal);
   const queued = await readJson(join(snapshot, 'staging-review.json'));
   if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
@@ -397,13 +398,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   process.once('SIGINT', () => controller.abort());
   const root = resolve(env.LEYO_SOURCE_DIRECTORY);
   const archiveArg = process.argv.indexOf('--archive');
+  const once = process.argv.includes('--once');
   const scan = archiveArg === -1
-    ? () => collect(env, leyoFolderUrl(env.LEYO_DROPBOX_URL), root, controller.signal)
+    ? () => collect({ ...env, LEYO_SCHEDULED_SCAN: once ? '0' : '1' }, leyoFolderUrl(env.LEYO_DROPBOX_URL), root, controller.signal)
     : async () => {
       if (!process.argv.includes('--once') || !process.argv[archiveArg + 1]) throw Error('LEYO_LOCAL_ARCHIVE_REQUIRES_ONCE');
       await scanArchive(env, await unzipper.Open.file(resolve(process.argv[archiveArg + 1])), root, controller.signal);
     };
-  if (process.argv.includes('--once')) {
+  if (once) {
     try { await scan(); }
     catch (error) {
       if (!controller.signal.aborted) {
@@ -411,5 +413,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         process.exitCode = 1;
       }
     }
-  } else await runDailySupplierSource({ supplier: 'Leyo', env, signal: controller.signal, scan });
+  } else await runDailySupplierSource({ supplier: 'Leyo', env, signal: controller.signal, scan, enableAutomaticFeed:true });
 }

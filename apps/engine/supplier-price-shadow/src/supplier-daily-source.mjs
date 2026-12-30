@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { dispatchAutomaticSupplierFeed } from './supplier-automatic-feed.mjs';
 
 const staging = 'https://kaxsqafdevabkxofwdod.supabase.co';
 const production = 'https://zjgueqijumzlfioihnkt.supabase.co';
@@ -15,7 +16,7 @@ export function nextSupplierWake(now, retry = false) {
 }
 
 export async function runDailySupplierSource({ supplier, env, signal, scan, fetchSource = fetch,
-  now = Date.now, sleep = delay, log = console.log }) {
+  now = Date.now, sleep = delay, log = console.log, enableAutomaticFeed = false }) {
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!['Romany', 'Leyo'].includes(supplier) || env.SUPABASE_URL !== staging || !key) {
     throw Error('SUPPLIER_DAILY_STAGING_REQUIRED');
@@ -76,7 +77,17 @@ export async function runDailySupplierSource({ supplier, env, signal, scan, fetc
       retry = true;
       log(JSON.stringify({ stage: 'supplier-daily-source', supplier, status: 'coordination_retry' }));
     }
-    const wait = nextSupplierWake(now(), retry);
+    let automatic = false;
+    if (enableAutomaticFeed) {
+      try {
+        automatic = await dispatchAutomaticSupplierFeed({ supplier, key, signal, fetchSource, log });
+      } catch {
+        if (signal.aborted) return;
+        automatic = true;
+        log(JSON.stringify({stage:'supplier-automatic-publication',supplier,status:'retry'}));
+      }
+    }
+    const wait = Math.min(nextSupplierWake(now(), retry), automatic ? 60_000 : Infinity);
     log(JSON.stringify({ stage: 'supplier-daily-source', supplier, status: 'waiting', nextCheckAt: new Date(now() + wait).toISOString() }));
     await sleep(wait, undefined, { signal }).catch(error => {
       if (!signal.aborted) throw error;
