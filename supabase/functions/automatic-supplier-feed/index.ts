@@ -4,6 +4,11 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const hex = /^[0-9a-f]{64}$/;
 const maxBytes = 50_000_000;
 const json = (result: unknown, status = 200) => Response.json(result, { status });
+const reviewErrors = new Set([
+  'AUTOMATIC_FEED_SOURCE_CHECKSUM','PRODUCTION_PUBLICATION_STALE_BASELINE',
+  'PRODUCTION_PUBLICATION_STALE_REVIEW','PRODUCTION_PUBLICATION_BASELINE_NOT_VERIFIED',
+  'PRODUCTION_PUBLICATION_RELEASE_NOT_VALIDATED','FEED_SOURCE_CHANGED',
+]);
 
 function serviceHeaders(key: string, token?: string) {
   return { apikey:key, ...(token ? { Authorization:`Bearer ${token}` } :
@@ -24,7 +29,8 @@ export function createAutomaticFeedHandler({ origin, key, fetcher = fetch }: {
       body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(22_000),
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      const error = await response.json().catch(()=>null);
+      if (error?.code==='P0001' && reviewErrors.has(error.message)) throw Error(error.message);
       throw Error('AUTOMATIC_FEED_RPC_FAILED');
     }
     return response.json();
@@ -135,7 +141,10 @@ export function createAutomaticFeedHandler({ origin, key, fetcher = fetch }: {
       }
       if (!['pending','published','review'].includes(phase.status)) throw Error('AUTOMATIC_FEED_PHASE_INVALID');
       return json(phase);
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && reviewErrors.has(error.message)) {
+        return json({status:'review',code:error.message});
+      }
       return json({status:'retry'},502);
     }
   };
