@@ -7,6 +7,7 @@ import {Button} from '../../presentation/components/common/Button';
 import {supplierProcessingInterruptedMessage} from '../../shared/supplierUploadProtocol';
 import {SupplierReleaseActionPanel} from './SupplierReleaseActionPanel';
 import {SupplierReleaseImpactPanel} from './SupplierReleaseImpactPanel';
+import {SupplierReleaseDeltaPanel, stagingDeltaAvailable} from './SupplierReleaseDeltaPanel';
 
 export function releaseReviewMessage(row:ReleaseReviewRow, tr:boolean) {
   if (row.impact?.manual_review_required) return tr
@@ -66,6 +67,9 @@ export function SupplierReleaseReviewCard({rows,tr,onDetails,onIssues,actionsEna
       {state==='review_required' || state==='unverified' ? <Button variant="secondary" onClick={()=>onDetails(releaseReviewMessage(row,tr))}>{tr?'Uyarıyı aç':'Show warning'}</Button> : null}
       {onIssues && ((row.rejectedRows||0)>0 || (row.conflictRows||0)>0 || (row.warningRows||0)>0) ? <Button variant="secondary" onClick={()=>onIssues(row)}>{tr?'Sorunlu satırları göster':'Show problematic rows'}</Button> : null}
       {row.impact?<SupplierReleaseImpactPanel key={row.id} impact={row.impact} tr={tr} canApprove={actionsEnabled && row.status==='validated' && !row.current} onChanged={onChanged}/>:null}
+      {actionsEnabled&&row.status==='validated'&&row.impact?.scope_review_required&&stagingDeltaAvailable()
+        ?<SupplierReleaseDeltaPanel releaseId={row.id} tr={tr} manualReviewPending={Boolean(row.impact.manual_review_required&&!row.impact.approved_at)} onChanged={onChanged}/>
+        :null}
       {actionsEnabled&&!row.impact?.manual_review_required&&!row.impact?.scope_review_required?<Button variant="secondary" aria-expanded={expanded===row.id} onClick={()=>setExpanded(expanded===row.id?null:row.id)}>
         {expanded===row.id?(tr?'İncelemeyi kapat':'Close review'):(state==='active'||state==='previous_publication'?(tr?'Yayın ayrıntıları':'Publication details'):(tr?'İncele ve yayınla':'Review and publish'))}
       </Button>:null}
