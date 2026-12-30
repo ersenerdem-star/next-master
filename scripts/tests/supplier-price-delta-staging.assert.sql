@@ -42,7 +42,7 @@ begin
     values(ingest,candidate,org,'supplier-price-imports',synthetic_path,repeat('b',64),12,3,gen_random_uuid(),
       'fixture',now(),'supplier-price-verified:v1:'||candidate,'supplier-price-verified-shadow','enqueued');
     insert into supplier_price_ingestion_internal.source_compatibility_receipts(release_id,handoff_id,organization_id,supplier_id,brand_id,source_path,source_sha256,source_bytes,total_rows,policy)
-    select candidate,id,org,supplier,brand,synthetic_path,repeat('b',64),12,3,'supplier-price-commercial-fields-v2'
+    select candidate,id,org,supplier,brand,synthetic_path,repeat('b',64),12,3,'supplier-price-commercial-fields-v1'
       from supplier_price_ingestion_internal.handoffs where release_id=candidate;
     insert into supplier_manual_price_internal.entries(organization_id,supplier_id,brand_id,product_code,exact_code,buy_price,valid_from,actor_id)
     values(org,supplier,brand,tag||'UPDATE',tag||'UPDATE',45,current_date,actor);
