@@ -1,5 +1,4 @@
--- Run against staging only. All generated organizations, accounts, prices
--- and publication decisions are synthetic and the entire test rolls back.
+-- Run against staging only. Fixture publications are rolled back.
 begin;
 do $test$
 declare
@@ -53,6 +52,14 @@ begin
     insert into supplier_price_ingestion_internal.staging_delta_baselines(candidate_id,baseline_id,source_sha256,production_publication_id,preserve_missing)
     values(candidate,base,repeat('a',64),gen_random_uuid(),preserve);
 
+    update public.profiles set role='viewer' where id=actor;
+    begin
+      perform public.preview_supplier_price_delta_staging(candidate,null);
+      raise exception 'viewer was permitted to review differences';
+    exception when raise_exception then
+      if sqlerrm<>'ACTION_ACTOR_DENIED' then raise; end if;
+    end;
+    update public.profiles set role='admin' where id=actor;
     view_result:=public.preview_supplier_price_delta_staging(candidate,null);
     if (view_result->>'added')::int<>1 or (view_result->>'changed')::int<>1
       or (view_result->>'missing')::int<>1 or view_result->>'published'<>'false'
