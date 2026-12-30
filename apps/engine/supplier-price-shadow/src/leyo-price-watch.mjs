@@ -55,7 +55,7 @@ const additionalBrands = [
 ];
 
 const sources = new Map([
-  ...additionalBrands.map(([slug, name, brand]) => [slug, { name, supplier, brand, allowFirstList: true, discardLocalCopyAfterStaging: true }]),
+  ...additionalBrands.map(([slug, name, brand]) => [slug, { name, supplier, brand, allowFirstList: true }]),
   ['bmw', { name: 'BMW', supplier, brand: 'f4545541-f718-4c97-b894-25ee59633cfa', allowFirstList: true }],
   ['ford', { name: 'Ford', supplier, brand: 'b805aef2-0b00-45ab-b89b-419a0b1cb8ca', allowFirstList: true }],
   ['isuzu', { name: 'Isuzu', supplier, brand: '6e661df7-6038-4f96-b96a-187df55e4761', allowFirstList: true }],
@@ -280,6 +280,7 @@ async function collect(env, url, root, signal) {
 }
 
 function errorCode(error) {
+  if (error.code === 'ENOSPC') return 'LEYO_INSUFFICIENT_DISK';
   return /^[A-Z0-9_]+$/.test(error.message) && /^(?:LEYO|ROMANY)_/.test(error.message)
     ? error.message : 'LEYO_SOURCE_CHECK_FAILED';
 }
@@ -298,36 +299,41 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
   const latestPath = join(brandRoot, 'latest.json');
   const latest = await readJson(latestPath);
   if (latest?.sourceDate > date) return log('older_source_ignored', { brand: target.name, sourceDate: date });
-  const snapshot = join(brandRoot, sourceSha);
-  if (await readJson(join(snapshot, 'staging-review.json'))) return log('unchanged', { brand: target.name, sourceDate: date });
+  if ((latest?.sha256 === sourceSha && latest.review) ||
+      await readJson(join(brandRoot, sourceSha, 'staging-review.json'))) {
+    return log('unchanged', { brand: target.name, sourceDate: date });
+  }
   await mkdir(brandRoot, { recursive: true, mode: 0o700 });
-  async function rememberLatest() {
-    await writeFile(latestPath + '.pending', JSON.stringify({ sha256: sourceSha, sourceDate: date }), { mode: 0o600 });
+  const metadata = { sha256: sourceSha, sourceDate: date };
+  async function rememberLatest(review) {
+    await writeFile(latestPath + '.pending', JSON.stringify({ ...metadata, review }), { mode: 0o600 });
     await rename(latestPath + '.pending', latestPath);
   }
-  let receipt = await readJson(join(snapshot, 'receipt.json'));
-  if (!receipt) {
-    const incoming = await mkdtemp(join(brandRoot, '.incoming-'));
-    try {
-      const xlsx = join(incoming, 'source.xlsx');
-      await writeFile(xlsx, bytes, { mode: 0o600 });
-      receipt = await prepareLeyoWorkbook(xlsx, { brand: target.name, sourceDate: date, outputDirectory: join(incoming, 'review') });
-      if (!receipt.candidateRows) throw Error('LEYO_NO_VALID_ROWS');
-      await writeFile(join(incoming, 'receipt.json'), JSON.stringify({ sha256: sourceSha, ...receipt }), { mode: 0o600 });
-      await rename(incoming, snapshot);
-    } finally {
-      await rm(incoming, { recursive: true, force: true });
-    }
+  // Supabase holds the verified upload and report. Keep only receipt metadata
+  // on the persistent disk, and clean up workbooks and CSVs after each brand.
+  const scratch = await mkdtemp(join(tmpdir(), 'leyo-workbook-'));
+  try {
+    const snapshot = join(scratch, slug, sourceSha);
+    await mkdir(snapshot, { recursive: true, mode: 0o700 });
+    const xlsx = join(snapshot, 'source.xlsx');
+    await writeFile(xlsx, bytes, { mode: 0o600 });
+    const receipt = await prepareLeyoWorkbook(xlsx, { brand: target.name, sourceDate: date, outputDirectory: join(snapshot, 'review') });
+    if (!receipt.candidateRows) throw Error('LEYO_NO_VALID_ROWS');
+    await writeFile(join(snapshot, 'receipt.json'), JSON.stringify({ sha256: sourceSha, ...receipt }), { mode: 0o600 });
+    await reviewPreparedLeyoSource({ slug, target, env, snapshot, scratch, sourceSha, date, receipt, metadata, rememberLatest, signal });
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
+}
+
+async function reviewPreparedLeyoSource({ slug, target, env, snapshot, scratch, sourceSha, date, receipt, metadata, rememberLatest, signal }) {
   const checksum = createHash('sha256').update(await readFile(join(snapshot, 'review', 'candidate.csv'))).digest('hex');
   const requestStage = stagingRequest(env.SUPABASE_SERVICE_ROLE_KEY, signal);
   const existing = await requestStage('/rest/v1/rpc/find_leyo_staging_receipt', {
     input_source: slug, input_idempotency_key: `leyo-source:${slug}:${sourceSha}:${checksum}`,
   });
   if (existing?.releaseId) {
-    await rememberLatest();
-    await writeFile(join(snapshot, 'staging-review.json'),
-      JSON.stringify({ status: 'already_reviewed', releaseId: existing.releaseId }), { mode: 0o600 });
+    await rememberLatest({ status: 'already_reviewed', releaseId: existing.releaseId });
     return log('unchanged', { brand: target.name, sourceDate: date, releaseId: existing.releaseId });
   }
   const productionReader = await getBaselineReader(slug, requestStage, signal);
@@ -336,34 +342,24 @@ async function prepareSource({ slug, target, archive, env, root, signal }) {
     return log('older_than_production', { brand: target.name, sourceDate: date });
   }
   if (hasPublishedContent(receipt, checksum, manifest)) {
-    await rememberLatest();
-    await rememberPublished(snapshot, manifest);
+    await rememberLatest({ status: 'already_current_in_production', baselineVersion: manifest.version });
     return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
   }
   const suppliedBaseline = await getBaseline(slug, productionReader, manifest, target);
   if (receipt.candidateRows === manifest.rowCount && !receipt.requiresReview &&
       await matchesPublishedPrices(slug, snapshot, receipt, suppliedBaseline, signal)) {
-    await rememberLatest();
-    await rememberPublished(snapshot, manifest);
+    await rememberLatest({ status: 'already_current_in_production', baselineVersion: manifest.version });
     return log('already_current_in_production', { brand: target.name, sourceDate: date, rows: manifest.rowCount });
   }
-  await rememberLatest();
+  await writeFile(join(scratch, slug, 'latest.json'), JSON.stringify(metadata), { mode: 0o600 });
   const review = romanyStagingReview({
     ...env, ROMANY_STAGING_REVIEW_ENABLED: '1', ROMANY_AUTOMATIC_IMPACT_ENABLED: '1', ROMANY_CONFIRMED_FULL_LIST_SHA256: '',
   }, fetch, { reviewTargets: new Map([[slug, target]]), verifyIdentity: true, sourceName: 'Leyo', suppliedBaseline, firstList: manifest.kind === 'first' });
-  await review(root, signal);
+  await review(scratch, signal);
   const queued = await readJson(join(snapshot, 'staging-review.json'));
   if (!queued?.releaseId || queued.published !== false) throw Error('LEYO_REVIEW_PENDING');
-  if (target.discardLocalCopyAfterStaging && !receipt.requiresReview) {
-    await rm(join(snapshot, 'review'), { recursive: true, force: true });
-    await rm(join(snapshot, 'source.xlsx'), { force: true });
-  }
+  await rememberLatest(queued);
   log('staged', { brand: target.name, sourceDate: date, releaseId: queued.releaseId, candidateRows: receipt.candidateRows });
-}
-
-async function rememberPublished(snapshot, manifest) {
-  await writeFile(join(snapshot, 'staging-review.json'),
-    JSON.stringify({ status: 'already_current_in_production', baselineVersion: manifest.version }), { mode: 0o600 });
 }
 
 async function matchesPublishedPrices(slug, snapshot, receipt, baseline, signal) {
