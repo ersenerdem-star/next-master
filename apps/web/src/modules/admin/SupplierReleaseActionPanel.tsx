@@ -232,7 +232,8 @@ export function SupplierReleaseActionPanel({releaseId,tr,onChanged}:{releaseId:s
       if(alive.current){setBusy(false);setCancelling(false);}
     }
   }
-  if(evidence?.mode==='merge'&&productionDeltaAvailable()&&evidence.status==='validated'&&!evidence.canReview&&!evidence.canApproveOverlap) {
+  if(evidence?.mode==='merge'&&productionDeltaAvailable()&&evidence.status==='validated'&&!evidence.canReview&&!evidence.canApproveOverlap
+      &&evidence.errorCode!=='CROSS_BRAND_BULK_OVERLAP'&&!evidence.overlapApprovalStale) {
     return <SupplierReleaseDeltaPanel releaseId={releaseId} tr={tr} manualReviewPending={false} onChanged={onChanged}/>;
   }
   return <SupplierReleaseActionView tr={tr} evidence={evidence} records={records} error={error} loading={loading} busy={busy} cancelling={cancelling}
