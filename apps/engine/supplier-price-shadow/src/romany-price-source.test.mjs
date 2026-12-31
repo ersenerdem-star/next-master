@@ -36,6 +36,58 @@ test('new Materom layouts bind the verified code and EUR columns', async t => {
   }
 });
 
+test('December Romany layouts keep original codes, split brands, and require EUR', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'romany-december-layouts-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const collection = new URL('https://example.com/share/');
+  const variants = [
+    ['CORTECO_2026.xlsx', ['DGP', 'CODE', 'Description ', 'PRICE_EUR', 'MOQ'],
+      [['82037032', '20037032B', 'Seal', 7.125, 2]], { Corteco: ['20037032B,7.13,2'] }],
+    ['MAHLE_2026.xlsx', ['Catalog description', 'Catalog description', 'MOQ', 'PRICE_EUR'],
+      [['AL 12', 'AL12', 2, 7.125]], { Mahle: ['AL 12,7.13,2'] }],
+    ['NRF_2026.xlsx', ['Article Number', 'Articlegroup', 'PRICE_EUR'],
+      [['00034', 'Radiator', 7.125]], { NRF: ['00034,7.13'] }],
+    ['Schaeffler Luk Ina Fag Vitesco_2026.xlsx', ['TecDoc No.', 'TecDoc No.', 'BRAND', 'MOQ', 'PRICE_EUR'],
+      [['11 10', '1110', 'LuK', 1, 7.125], ['21 20', '2120', 'INA', 2, 7.125],
+        ['31 30', '3130', 'FAG', 3, 7.125], ['41 40', '4140', 'VITESCO', 4, 7.125],
+        ['51 50', '5150', 'LuK', 1, 0]],
+      { LUK: ['11 10,7.13,1'], INA: ['21 20,7.13,2'], FAG: ['31 30,7.13,3'], Vitesco: ['41 40,7.13,4'] }],
+    ['BILSTEIN_2026.xlsx', ['CODE', 'NORMALIZED_CODE', 'DESCRIPTION', 'PRICE_EUR'],
+      [['19-012', '19012', 'Shock absorber', 7.125]], { BILSTEIN: ['19-012,7.13'] }],
+    ['DELPHI_2026.xlsx', ['Part Number', 'CODE', 'Minimum order quantity (qty)', 'PRICE_EUR'],
+      [['A-001', 'A001', 2, 7.125]], { DELPHI: ['A-001,7.13,2'] }],
+    ['HELLA_2026.xlsx', ['P/N long', 'CODE', 'MOQ', 'PRICE_EUR'],
+      [['8DX 355 370-001', '8DX355370001', 2, 7.125]], { HELLA: ['8DX 355 370-001,7.13,2'] }],
+    ['METZGER_2026.xlsx', ['TECDOC', 'Metzger', ' description EN', 'MOQ', 'PRICE_EUR'],
+      [['A-005', 'A005', 'Joint', 2, 7.125]], { METZGER: ['A-005,7.13,2'] }],
+    ['SPIDAN LOBRO_2026.xlsx', ['SPIDAN', 'LÖBRO', 'MOQ', 'PRICE_EUR'],
+      [['111', '222', 2, 7.125], ['333', null, 1, 6]],
+      { SPIDAN: ['111,7.13,2', '333,6.00,1'], LOBRO: ['222,7.13,2'] }],
+  ];
+  for (const [name, headers, rows, expected] of variants) {
+    const sources = selectRomanyFolderSources(folderXml([[collection.pathname + encodeURIComponent(name),
+      'Wed, 30 Dec 2026 11:00:00 GMT']]), collection, romanyBrandRecipes, true);
+    assert.deepEqual(sources.map(source => source.brand).sort(), Object.keys(expected).sort());
+    const input = join(root, name);
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Price list');
+    sheet.addRows([headers, ...rows]);
+    await workbook.xlsx.writeFile(input);
+    for (const { slug, brand, profile } of sources) {
+      const outputDirectory = join(root, slug);
+      const receipt = await prepareRomanyWorkbook(input, { brand, profile, sourceDate: '2026-12-30', outputDirectory });
+      assert.equal(receipt.candidateRows, expected[brand].length);
+      const csv = await readFile(join(outputDirectory, 'candidate.csv'), 'utf8');
+      assert.deepEqual(csv.trimEnd().split('\n').slice(1), expected[brand]);
+    }
+    sheet.getRow(1).values = headers.map(header => header === 'PRICE_EUR' ? 'PRICE_USD' : header);
+    await workbook.xlsx.writeFile(input);
+    const [{ brand, profile, slug }] = sources;
+    await assert.rejects(prepareRomanyWorkbook(input, { brand, profile, sourceDate: '2026-12-30',
+      outputDirectory: join(root, slug + '-wrong-currency') }), /ROMANY_UNRECOGNIZED_HEADER/);
+  }
+});
+
 test('a shared workbook yields only the selected brand and preserves MOQ on the candidate', async t => {
   const root = await mkdtemp(join(tmpdir(), 'romany-brand-split-'));
   t.after(() => rm(root, { recursive: true, force: true }));

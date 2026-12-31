@@ -85,7 +85,7 @@ export async function prepareRomanyWorkbook(input, { brand, sourceDate, outputDi
               headers.filter(Boolean).length === layout.headers.length) {
             alternateMoq ||= layout.moq !== undefined;
             partialReview ||= layout.partialReview === true;
-            columns = { code: layout.code, price: layout.price, moq: layout.moq ?? -1, brand: -1,
+            columns = { code: layout.code, price: layout.price, moq: layout.moq ?? -1, brand: layout.brand ?? -1,
               mapped: new Set(layout.headers.map((_, index) => index)) };
             continue;
           }

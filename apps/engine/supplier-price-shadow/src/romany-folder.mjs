@@ -84,10 +84,11 @@ export function selectRomanyFolderSources(xml, collection, recipes, includeAddit
   const brands = [...additional.values()].flatMap(source => {
     const shared = romanyFolderSharedProfiles.get(source.slug.slice(7));
     if (!shared) return [source];
-    const { brands: allowedBrands, codes, ...columns } = shared;
+    const { brands: allowedBrands, codes, alternateCodes, alternateLayout, ...columns } = shared;
     return allowedBrands.map(brand => ({ ...source, slug: 'folder-' + brand.toLowerCase(), brand, shared: true,
       profile: { ...source.profile, ...columns, ...(codes
-        ? { code: codes[brand], skipBlankCode: true }
+        ? { code: codes[brand], skipBlankCode: true,
+          ...(alternateLayout && { alternateLayout: { ...alternateLayout, code: alternateCodes[brand] } }) }
         : { brandValues: [brand], allowedBrands }) } }));
   });
   const standalone = new Set(additional.keys());

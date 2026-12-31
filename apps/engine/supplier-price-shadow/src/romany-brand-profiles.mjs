@@ -14,7 +14,11 @@ function splitGroup(slug, groups, headers, code = 'CODE', moq) {
 }
 
 const febiProfile = slug => splitGroup(slug, febiGroups, ['BG GROUP', 'BRAND', 'MOQ', 'PRICE_EUR'], 'BG GROUP', 'MOQ');
-const schaefflerProfile = slug => splitGroup(slug, schaefflerGroups, ['TECDOC NO.', 'BRAND', 'MOQ', 'PRICE_EUR'], 'TECDOC NO.', 'MOQ');
+const schaefflerProfile = slug => ({
+  ...splitGroup(slug, schaefflerGroups, ['TECDOC NO.', 'BRAND', 'MOQ', 'PRICE_EUR'], 'TECDOC NO.', 'MOQ'),
+  alternateLayout: { headers: ['TECDOC NO.', 'TECDOC NO.', 'BRAND', 'MOQ', 'PRICE_EUR'],
+    code: 0, brand: 2, moq: 3, price: 4 },
+});
 const zfProfile = slug => {
   const profile = splitGroup(slug, zfGroups, [...prices, 'BRAND']);
   return slug === 'sachs' ? { ...profile, coalesce809: true, archiveRevision: 'without-809' } : profile;
@@ -29,17 +33,24 @@ export const romanyBrandRecipes = [
   ['ate', 'ATE', 'ATE_2026.xlsx', '4198c4a2-2360-443b-88a8-49f4db99091f',
     { headers: ['CATALOG NUMBER', 'MATERIAL NUMBER', 'PRICE_EUR', 'MINIMUM ORDER QTY'], code: 'CATALOG NUMBER', moq: 'MINIMUM ORDER QTY' }],
   ['bosch', 'Bosch', 'BOSCH_2026.xlsx', '655a268c-273e-485c-badd-73098dbc16bc', withMoq],
-  ['corteco', 'Corteco', 'CORTECO_2026.xlsx', '0481b20d-81b5-4044-898e-fa88f597024e', withMoq],
+  ['corteco', 'Corteco', 'CORTECO_2026.xlsx', '0481b20d-81b5-4044-898e-fa88f597024e', {
+    ...withMoq, alternateLayout: { headers: ['DGP', 'CODE', 'DESCRIPTION', 'PRICE_EUR', 'MOQ'], code: 1, price: 3, moq: 4 },
+  }],
   ['dayco', 'Dayco', 'DAYCO_2026.xlsx', '157564dd-f056-46bd-a69b-8b43f7b82702'],
   ['denso', 'Denso', 'DENSO_2026.xlsx', 'c1f465f8-1e5d-4e3d-a68a-a0f2417fb653', withMoq],
   ['gates', 'Gates', 'GATES_2026.xlsx', 'dfd7a341-2dbc-44cb-bbe9-6e6370caf3bd',
     { headers: ['PRODUCT NR NOU', 'CATALOG CODE', 'MOQ', 'PRICE_EUR'], code: 'CATALOG CODE', moq: 'MOQ' }],
   ['hepu', 'Hepu', 'HEPU_2026.xlsx', '13dab286-084e-45e7-bdb1-d6ed21f46640'],
-  ['mahle', 'Mahle', 'MAHLE_2026.xlsx', 'f116493d-87c3-4ba5-a0e9-5738cabf026a', withMoq],
+  ['mahle', 'Mahle', 'MAHLE_2026.xlsx', 'f116493d-87c3-4ba5-a0e9-5738cabf026a', {
+    ...withMoq, alternateLayout: { headers: ['CATALOG DESCRIPTION', 'CATALOG DESCRIPTION', 'MOQ', 'PRICE_EUR'],
+      code: 0, moq: 2, price: 3 },
+  }],
   ['mann', 'Mann', 'MANN_2026.xlsx', '44080acf-95df-47ce-b6ab-3fb66bc00144', {
     headers: [...prices, 'MANUFACTURER'], alternateLayout: { headers: ['MANN-FILTER', ...prices], code: 1, price: 2 },
   }],
-  ['nrf', 'NRF', 'NRF_2026.xlsx', 'b68f348f-e263-43ab-b2ce-3e8d9bef953f'],
+  ['nrf', 'NRF', 'NRF_2026.xlsx', 'b68f348f-e263-43ab-b2ce-3e8d9bef953f', {
+    alternateLayout: { headers: ['ARTICLE NUMBER', 'ARTICLEGROUP', 'PRICE_EUR'], code: 0, price: 2 },
+  }],
   ['skf', 'SKF', 'SKF_2026.xlsx', '35c13a66-6944-47b9-a4bf-fe816d81a334'],
   ['febi', 'Febi', 'FEBI BLUEPRINT_2026.xlsx', 'b9c0eaf5-7d2d-44a8-a75d-91ad79139e24', febiProfile('febi')],
   ['blue-print', 'Blue Print', 'FEBI BLUEPRINT_2026.xlsx', 'bef59fb5-da34-42c1-ae88-80baf1a0caa7', febiProfile('blue-print')],
@@ -75,10 +86,16 @@ export const romanyFolderProfiles = new Map([
   ['borgwarner', { headers: ['COD_COMANDA', 'COD_TECDOC', 'MOQ', 'SEGMENT', 'PRICE_EUR'], code: 'COD_TECDOC', moq: 'MOQ' }],
   ['brembo', { headers: ['PART NUMBER', 'CATALOGUE PART NUMBER', 'PRICE_EUR', 'MOQ'], code: 'CATALOGUE PART NUMBER', moq: 'MOQ' }],
   ['castrol-professional', { headers: ['ARTICLE_NUMBER', 'DESCRIPTION', 'PACK', 'PRICE_EUR'], code: 'ARTICLE_NUMBER' }],
-  ['delphi', { headers: ['PART NUMBER', 'PRICE INFORMATION', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ' }],
+  ['bilstein', { alternateLayout: { headers: ['CODE', 'NORMALIZED_CODE', 'DESCRIPTION', 'PRICE_EUR'], code: 0, price: 3 } }],
+  ['delphi', { headers: ['PART NUMBER', 'PRICE INFORMATION', 'MOQ', 'PRICE_EUR'], code: 'PART NUMBER', moq: 'MOQ',
+    alternateLayout: { headers: ['PART NUMBER', 'CODE', 'MINIMUM ORDER QUANTITY (QTY)', 'PRICE_EUR'],
+      code: 0, moq: 2, price: 3 } }],
   ['filtron', { headers: ['PART NO', 'CODE', 'MOQ', 'PRICE_EUR'], moq: 'MOQ',
     alternateLayout: { headers: ['PART NO', 'PART NO', 'FILTER TYPE', 'MOQ', 'PRICE_EUR'], code: 1, price: 4, moq: 3 } }],
-  ['hella', { headers: ['CODE', 'MOQ', 'PRICE_EUR', 'NORMALIZED'], moq: 'MOQ' }],
+  ['hella', { headers: ['CODE', 'MOQ', 'PRICE_EUR', 'NORMALIZED'], moq: 'MOQ',
+    alternateLayout: { headers: ['P/N LONG', 'CODE', 'MOQ', 'PRICE_EUR'], code: 0, moq: 2, price: 3 } }],
+  ['metzger', { alternateLayout: { headers: ['TECDOC', 'METZGER', 'DESCRIPTION EN', 'MOQ', 'PRICE_EUR'],
+    code: 0, moq: 3, price: 4 } }],
   ['liqui-moly', { headers: ['CODE', 'DESCRIPTION', 'CONTENT', 'PACKING UNIT', 'PRICE_EUR'] }],
   ['purflux', { headers: ['CODE', 'MOQ', 'PRICE_EUR', 'PALLET MOQ', 'PALLET PRICE'], moq: 'MOQ' }],
   ['vdo', { headers: ['CATALOG NUMBER', 'MATERIAL NUMBER', 'PRICE_EUR', 'MINIMUM ORDER QTY'],
@@ -97,6 +114,8 @@ export const romanyFolderSharedProfiles = new Map([
   ['total-elf', { headers: ['MATERIAL CODE', 'MATERIAL DESCRIPTION', 'LITERS', 'PRICE_EUR', 'BRAND'],
     code: 'MATERIAL CODE', inferredBrandColumn: 4, brands: ['TOTAL', 'ELF'] }],
   ['spidan-lobro', { headers: ['SPIDAN', 'LOBRO', 'DESCRIPTION', 'UNIT', 'PRICE_EUR'],
-    codes: { SPIDAN: 'SPIDAN', LOBRO: 'LOBRO' }, brands: ['SPIDAN', 'LOBRO'] }],
+    codes: { SPIDAN: 'SPIDAN', LOBRO: 'LOBRO' }, brands: ['SPIDAN', 'LOBRO'],
+    alternateLayout: { headers: ['SPIDAN', 'LÖBRO', 'MOQ', 'PRICE_EUR'], moq: 2, price: 3 },
+    alternateCodes: { SPIDAN: 0, LOBRO: 1 } }],
   ['snr-ntn', { headers: ['CODE', 'PRICE_EUR', 'BRAND'], brands: ['SNR', 'NTN'] }],
 ]);
